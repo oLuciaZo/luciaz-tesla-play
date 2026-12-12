@@ -8,6 +8,7 @@ import {
   type WrappedCanvas,
 } from 'mediabunny';
 import {
+  clampSeekTime,
   contextTimeFor,
   decideFrame,
   hasEnded,
@@ -80,6 +81,41 @@ export class CanvasPlaybackEngine {
   get currentTime(): number {
     if (this.state !== 'playing' || !this.audioContext) return this.pausedAt;
     return mediaTimeAt(this.anchor, this.audioContext.currentTime);
+  }
+
+  get durationSeconds(): number | null {
+    return this.media?.durationSeconds ?? null;
+  }
+
+  /**
+   * Jumps to `targetSeconds`. While playing, the audio and video loops restart from the new
+   * position; while paused, the frame at that position is drawn so the picture updates.
+   */
+  async seek(targetSeconds: number): Promise<void> {
+    const media = this.media;
+    if (!media) return;
+    const target = clampSeekTime(targetSeconds, media.durationSeconds);
+    const wasPlaying = this.state === 'playing';
+
+    this.stopLoops();
+    this.pausedAt = target;
+
+    if (wasPlaying) {
+      this.state = 'paused';
+      await this.play();
+      return;
+    }
+    if (this.state === 'ended') this.setState('paused');
+
+    const generation = this.generation;
+    try {
+      const frame = await media.canvasSink.getCanvas(target);
+      if (frame && generation === this.generation) this.draw(frame);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+    }
   }
 
   async load(videoId: string, maxHeight: number, autoplay: boolean): Promise<void> {

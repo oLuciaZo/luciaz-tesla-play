@@ -3,14 +3,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Play } from 'lucide-react';
 import { CanvasPlaybackEngine, type EngineState } from '@/lib/canvas-player/engine';
+import { CanvasPlayerControls } from '@/components/CanvasPlayerControls';
 import type { RoomStatus } from '@/lib/types';
 
 const CANVAS_MAX_HEIGHT = 720;
+const POSITION_POLL_MS = 250;
 
 interface CanvasYouTubePlayerProps {
   videoId: string;
   status: RoomStatus;
-  labels: { tapToPlay: string; loading: string; engineBadge: string };
+  labels: {
+    tapToPlay: string;
+    loading: string;
+    engineBadge: string;
+    play: string;
+    pause: string;
+    back: string;
+    forward: string;
+    seek: string;
+  };
   onEnded: (endedVideoId: string) => void;
   onPlayStateChange?: (status: 'PLAYING' | 'PAUSED') => void;
   /** Called when this video cannot be played on the canvas, so the parent can fall back. */
@@ -32,6 +43,7 @@ export function CanvasYouTubePlayer({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<CanvasPlaybackEngine | null>(null);
   const [engineState, setEngineState] = useState<EngineState>('idle');
+  const [position, setPosition] = useState({ current: 0, duration: null as number | null });
 
   const videoIdRef = useRef(videoId);
   const statusRef = useRef(status);
@@ -87,6 +99,25 @@ export function CanvasYouTubePlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const next = { current: engine.currentTime, duration: engine.durationSeconds };
+      setPosition((prev) =>
+        Math.abs(prev.current - next.current) < 0.2 && prev.duration === next.duration ? prev : next
+      );
+    }, POSITION_POLL_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleSeek = (seconds: number) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setPosition((prev) => ({ ...prev, current: Math.max(0, seconds) }));
+    void engine.seek(seconds);
+  };
+
   const handleCanvasTap = () => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -128,6 +159,17 @@ export function CanvasYouTubePlayer({
           </span>
           {labels.tapToPlay}
         </button>
+      )}
+
+      {!showLoading && !showTapOverlay && engineState !== 'error' && (
+        <CanvasPlayerControls
+          positionSeconds={position.current}
+          durationSeconds={position.duration}
+          isPlaying={engineState === 'playing'}
+          labels={labels}
+          onTogglePlay={handleCanvasTap}
+          onSeek={handleSeek}
+        />
       )}
 
       <span className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/50 px-2 py-1 text-[11px] font-medium text-white/70">

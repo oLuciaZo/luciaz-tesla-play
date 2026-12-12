@@ -37,6 +37,11 @@ export interface Dictionary {
   canvasLoading: string;
   canvasEngineBadge: string;
   canvasFallbackNotice: string;
+  canvasPlay: string;
+  canvasPause: string;
+  canvasBack10: string;
+  canvasForward10: string;
+  canvasSeek: string;
   standbySubtitle: string;
   upNextTitle: string;
   emptyQueueTitle: string;
@@ -142,6 +147,11 @@ const en: Dictionary = {
   canvasLoading: 'Loading video…',
   canvasEngineBadge: 'Canvas player',
   canvasFallbackNotice: 'Canvas player unavailable for this video, using the YouTube player',
+  canvasPlay: 'Play',
+  canvasPause: 'Pause',
+  canvasBack10: 'Back 10 seconds',
+  canvasForward10: 'Forward 10 seconds',
+  canvasSeek: 'Seek',
   standbySubtitle:
     'Scan the QR code on the right with a passenger phone, or paste any YouTube link below to start playing.',
   upNextTitle: 'Up Next Queue',
@@ -253,6 +263,11 @@ const th: Dictionary = {
   canvasLoading: 'กำลังโหลดวิดีโอ…',
   canvasEngineBadge: 'ตัวเล่นแบบ Canvas',
   canvasFallbackNotice: 'วิดีโอนี้เล่นแบบ Canvas ไม่ได้ จึงใช้ตัวเล่น YouTube แทน',
+  canvasPlay: 'เล่น',
+  canvasPause: 'หยุดชั่วคราว',
+  canvasBack10: 'ย้อนหลัง 10 วินาที',
+  canvasForward10: 'ข้ามไป 10 วินาที',
+  canvasSeek: 'กรอวิดีโอ',
   standbySubtitle:
     'สแกน QR Code ด้านขวาด้วยมือถือผู้โดยสาร หรือวางลิงก์ YouTube ด้านล่างเพื่อเริ่มเล่นทันที',
   upNextTitle: 'คิวถัดไป',

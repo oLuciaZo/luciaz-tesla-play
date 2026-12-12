@@ -440,6 +440,11 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                       tapToPlay: t.canvasTapToPlay,
                       loading: t.canvasLoading,
                       engineBadge: t.canvasEngineBadge,
+                      play: t.canvasPlay,
+                      pause: t.canvasPause,
+                      back: t.canvasBack10,
+                      forward: t.canvasForward10,
+                      seek: t.canvasSeek,
                     }}
                     onEnded={handleVideoEnded}
                     onPlayStateChange={handlePlayerStateChange}
