@@ -161,7 +161,7 @@ export function CanvasYouTubePlayer({
         </button>
       )}
 
-      {!showLoading && !showTapOverlay && engineState !== 'error' && (
+      {!showTapOverlay && engineState !== 'error' && engineState !== 'idle' && position.duration !== null && (
         <CanvasPlayerControls
           positionSeconds={position.current}
           durationSeconds={position.duration}
