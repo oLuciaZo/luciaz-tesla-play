@@ -58,6 +58,31 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
     roomCodeRef.current = room?.roomCode ?? null;
   }, [room?.roomCode]);
 
+  const toggleTheaterFullscreen = useCallback(async (expand: boolean) => {
+    setIsExpanded(expand);
+    try {
+      if (expand) {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        }
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fallback to CSS fixed Theater overlay if browser blocks Fullscreen API
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsExpanded(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
   const initRoom = useCallback(async (preferredCode?: string) => {
     const body =
       preferredCode && /^\d{4}$/.test(preferredCode) ? { roomCode: preferredCode } : {};
@@ -260,76 +285,44 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
 
   return (
     <div className="min-h-dvh bg-[#08090c] text-[#f4f6fa]">
-      {/* Always-available Floating Home Button when in Theater View */}
-      {isExpanded && (
-        <div className="fixed top-4 left-4 z-50 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsExpanded(false)}
-            className="inline-flex min-h-12 items-center gap-2.5 rounded-full border border-white/20 bg-[#12141a]/90 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-md transition-colors hover:bg-[#1a1d25]"
-          >
-            <Home className="h-4 w-4 text-[#3e6ae1]" aria-hidden="true" />
-            <span>{t.hubHomeBtn}</span>
-          </button>
-
-          {room && room.queue.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                sendControl({
-                  action: 'next',
-                  expectedCurrentVideoId: room.currentVideoId,
-                })
-              }
-              className="inline-flex min-h-12 items-center gap-2 rounded-full border border-white/15 bg-[#12141a]/90 px-4 py-2.5 text-sm font-medium text-white shadow-[0_8px_24px_rgba(0,0,0,0.6)] backdrop-blur-md transition-colors hover:bg-[#1a1d25]"
-            >
-              <SkipForward className="h-4 w-4" aria-hidden="true" />
-              <span>{t.nextBtn}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Top Navigation & Direct YouTube Bar */}
-      <header className="border-b border-white/[0.08] bg-[#0d0f14] px-4 py-3 sm:px-6">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      {/* Top Navigation & Direct YouTube Bar — compact for Tesla ~773x601 CSS viewport */}
+      <header className="border-b border-white/[0.08] bg-[#0d0f14] px-3 py-2 sm:px-5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <Link
               href="/"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#12141a] px-3.5 py-2 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#12141a] px-3 py-1.5 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
             >
-              <Home className="h-4 w-4 text-[#3e6ae1]" aria-hidden="true" />
+              <Home className="h-3.5 w-3.5 text-[#3e6ae1]" aria-hidden="true" />
               <span>{t.gateExitBtn}</span>
             </Link>
-            <div>
-              <h1 className="text-base font-semibold tracking-tight text-[#f4f6fa] sm:text-lg">
-                {t.appName}
-              </h1>
-            </div>
+            <h1 className="text-sm font-semibold tracking-tight text-[#f4f6fa] sm:text-base">
+              {t.appName}
+            </h1>
           </div>
 
           {/* Direct YouTube Mode Buttons (same Fullscreen window, no target=_blank) */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <a
               href="https://www.youtube.com"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-red-500/25 bg-[#e82127]/12 px-4 py-2 text-sm font-semibold text-[#ffd9db] transition-colors hover:bg-[#e82127]/22"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-500/25 bg-[#e82127]/12 px-3 py-1.5 text-xs font-semibold text-[#ffd9db] transition-colors hover:bg-[#e82127]/22"
             >
-              <Youtube className="h-4 w-4 text-[#ff4b52]" aria-hidden="true" />
-              <span>{t.directYoutubeDesktop}</span>
-              <ExternalLink className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+              <Youtube className="h-3.5 w-3.5 text-[#ff4b52]" aria-hidden="true" />
+              <span>YouTube</span>
+              <ExternalLink className="h-3 w-3 opacity-75" aria-hidden="true" />
             </a>
             <a
               href="https://m.youtube.com"
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#12141a] px-4 py-2 text-sm font-medium text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#12141a] px-3 py-1.5 text-xs font-medium text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
             >
-              <Youtube className="h-4 w-4 text-[#ff4b52]" aria-hidden="true" />
-              <span>{t.directYoutubeMobile}</span>
+              <Youtube className="h-3.5 w-3.5 text-[#ff4b52]" aria-hidden="true" />
+              <span>m.youtube</span>
             </a>
             {authUser ? (
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-[#12141a] px-3.5 py-2 text-xs font-semibold text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/10 bg-[#12141a] px-3 py-1.5 text-xs font-semibold text-[#f4f6fa] transition-colors hover:border-white/20 hover:bg-[#1a1d25]"
               >
                 <LogOut className="h-3.5 w-3.5 text-[#9aa3b5]" aria-hidden="true" />
                 <span>{t.signOutBtn}</span>
@@ -338,56 +331,120 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(true)}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#3e6ae1]/40 bg-[#3e6ae1]/15 px-4 py-2 text-sm font-semibold text-[#b8ccff] transition-colors hover:bg-[#3e6ae1]/25"
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-[#3e6ae1]/40 bg-[#3e6ae1]/15 px-3 py-1.5 text-xs font-semibold text-[#b8ccff] transition-colors hover:bg-[#3e6ae1]/25"
               >
-                <Smartphone className="h-4 w-4 text-[#527cf0]" aria-hidden="true" />
+                <Smartphone className="h-3.5 w-3.5 text-[#527cf0]" aria-hidden="true" />
                 <span>{t.signInPhoneBtn}</span>
               </button>
             )}
             <LanguageToggle locale={locale} onChange={setLocale} />
           </div>
         </div>
-        <p className="mx-auto mt-2 max-w-[1440px] text-xs text-[#9aa3b5]">
-          {t.directYoutubeTitle}: {t.directYoutubeNote}
-        </p>
       </header>
 
-      {/* Main Cockpit Grid */}
-      <main className="mx-auto grid max-w-[1440px] gap-5 p-4 sm:p-6 lg:grid-cols-12">
+      {/* Main Cockpit Grid: triggers 2-column split at 720px+ so Tesla ~773px viewport fits side-by-side */}
+      <main className="mx-auto grid max-w-[1440px] gap-3 p-3 sm:gap-4 sm:p-4 min-[720px]:grid-cols-12">
         {/* Left Stage: Video Player + Direct Paste Bar */}
-        <section className="flex flex-col gap-4 lg:col-span-8">
+        <section className="flex flex-col gap-3 min-[720px]:col-span-7 lg:col-span-8">
           <div
             className={
               isExpanded
-                ? 'fixed inset-0 z-40 bg-black'
+                ? 'fixed inset-0 z-40 flex flex-col bg-black p-2 sm:p-3'
                 : 'relative aspect-video w-full overflow-hidden rounded-2xl border border-white/10 bg-black shadow-[0_16px_48px_rgba(0,0,0,0.45)]'
             }
           >
-            {currentVideoId ? (
-              <YouTubePlayer
-                videoId={currentVideoId}
-                status={room?.status ?? 'PLAYING'}
-                onEnded={handleVideoEnded}
-                onPlayStateChange={handlePlayerStateChange}
-              />
-            ) : (
-              <div className="flex h-full w-full flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(62,106,225,0.14),#0a0b0f_70%)] p-6 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#12141a] text-[#3e6ae1]">
-                  <Play className="h-7 w-7" aria-hidden="true" />
-                </div>
-                <h2 className="mt-4 text-xl font-semibold text-[#f4f6fa] sm:text-2xl">
-                  {t.standbyTitle}
-                </h2>
-                <p className="mt-2 max-w-md text-sm leading-relaxed text-[#9aa3b5]">
-                  {t.standbySubtitle}
+            {isExpanded && (
+              <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => toggleTheaterFullscreen(false)}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 bg-[#12141a] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1a1d25]"
+                >
+                  <Home className="h-3.5 w-3.5 text-[#3e6ae1]" aria-hidden="true" />
+                  <span>{t.hubHomeBtn}</span>
+                </button>
+
+                <p className="min-w-0 flex-1 truncate text-center text-xs font-medium text-[#9aa3b5]">
+                  {room?.currentVideoTitle || (currentVideoId ? `YouTube · ${currentVideoId}` : '')}
                 </p>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {room && room.queue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        sendControl({
+                          action: 'next',
+                          expectedCurrentVideoId: room.currentVideoId,
+                        })
+                      }
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/15 bg-[#12141a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1a1d25]"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.nextBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => toggleTheaterFullscreen(false)}
+                    aria-label={t.hubHomeBtn}
+                    className="inline-flex min-h-10 items-center justify-center rounded-xl border border-white/15 bg-[#12141a] px-2.5 text-white hover:bg-[#1a1d25]"
+                  >
+                    <Minimize2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             )}
+
+            <div
+              className={
+                isExpanded
+                  ? 'flex min-h-0 flex-1 items-center justify-center [container-type:size]'
+                  : 'h-full w-full'
+              }
+            >
+              <div
+                style={
+                  isExpanded
+                    ? {
+                        width: 'min(100cqw, calc(100cqh * 16 / 9))',
+                        height: 'min(100cqh, calc(100cqw * 9 / 16))',
+                      }
+                    : undefined
+                }
+                className={
+                  isExpanded
+                    ? 'overflow-hidden rounded-xl bg-black'
+                    : 'h-full w-full'
+                }
+              >
+                {currentVideoId ? (
+                  <YouTubePlayer
+                    videoId={currentVideoId}
+                    status={room?.status ?? 'PLAYING'}
+                    onEnded={handleVideoEnded}
+                    onPlayStateChange={handlePlayerStateChange}
+                  />
+                ) : (
+                  <div className="flex h-full w-full flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(62,106,225,0.14),#0a0b0f_70%)] p-6 text-center">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#12141a] text-[#3e6ae1]">
+                      <Play className="h-7 w-7" aria-hidden="true" />
+                    </div>
+                    <h2 className="mt-4 text-xl font-semibold text-[#f4f6fa] sm:text-2xl">
+                      {t.standbyTitle}
+                    </h2>
+                    <p className="mt-2 max-w-md text-sm leading-relaxed text-[#9aa3b5]">
+                      {t.standbySubtitle}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
 
             {!isExpanded && currentVideoId && (
               <button
                 type="button"
-                onClick={() => setIsExpanded(true)}
+                onClick={() => toggleTheaterFullscreen(true)}
                 aria-label={t.expandCinemaBtn}
                 className="absolute right-3 bottom-3 inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-black/90"
               >
@@ -395,22 +452,10 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                 <span>{t.expandCinemaBtn}</span>
               </button>
             )}
-
-            {isExpanded && (
-              <button
-                type="button"
-                onClick={() => setIsExpanded(false)}
-                aria-label={t.hubHomeBtn}
-                className="fixed top-4 right-4 z-50 inline-flex min-h-11 items-center gap-2 rounded-full border border-white/20 bg-[#12141a]/90 px-4 py-2 text-xs font-semibold text-white backdrop-blur-md hover:bg-[#1a1d25]"
-              >
-                <Minimize2 className="h-4 w-4" aria-hidden="true" />
-                <span>{t.hubHomeBtn}</span>
-              </button>
-            )}
           </div>
 
           {/* Now Playing & Transport Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#12141a] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/10 bg-[#12141a] p-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-xs font-medium text-[#9aa3b5]">
                 <span
@@ -482,8 +527,8 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
               {currentVideoId && (
                 <button
                   type="button"
-                  onClick={() => setIsExpanded(true)}
-                  className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#3e6ae1] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#527cf0]"
+                  onClick={() => toggleTheaterFullscreen(true)}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#3e6ae1] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#527cf0]"
                 >
                   <Maximize2 className="h-4 w-4" aria-hidden="true" />
                   <span>{t.expandCinemaBtn}</span>
@@ -543,9 +588,9 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
         </section>
 
         {/* Right Sidebar: QR Companion & Up Next Queue */}
-        <aside className="flex flex-col gap-5 lg:col-span-4">
+        <aside className="flex flex-col gap-3 min-[720px]:col-span-5 lg:col-span-4">
           {/* Room & QR Code Card */}
-          <div className="rounded-2xl border border-white/10 bg-[#12141a] p-5">
+          <div className="rounded-2xl border border-white/10 bg-[#12141a] p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <QrCode className="h-4 w-4 text-[#3e6ae1]" aria-hidden="true" />
@@ -563,8 +608,8 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
               </span>
             </div>
 
-            <div className="mt-4 flex flex-col items-center gap-4 sm:flex-row lg:flex-col xl:flex-row">
-              <div className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-white p-2 shadow-inner">
+            <div className="mt-3 flex flex-row items-center gap-3.5">
+              <div className="flex h-28 w-28 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1.5 shadow-inner xl:h-32 xl:w-32">
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
@@ -576,12 +621,12 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                 )}
               </div>
 
-              <div className="flex flex-1 flex-col items-center text-center sm:items-start sm:text-left lg:items-center lg:text-center xl:items-start xl:text-left">
+              <div className="flex min-w-0 flex-1 flex-col items-start text-left">
                 <span className="text-xs font-medium text-[#9aa3b5]">{t.roomCodeLabel}</span>
-                <span className="mt-0.5 font-mono text-4xl font-bold tracking-[0.14em] text-[#f4f6fa] tabular-nums">
+                <span className="mt-0.5 font-mono text-3xl font-bold tracking-[0.14em] text-[#f4f6fa] tabular-nums xl:text-4xl">
                   {room?.roomCode ?? '----'}
                 </span>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#9aa3b5]">{t.scanQrHint}</p>
+                <p className="mt-1 text-xs leading-snug text-[#9aa3b5]">{t.scanQrHint}</p>
               </div>
             </div>
 
@@ -694,7 +739,7 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
 
         {/* Signed-in Personal YouTube Feed (Subscriptions / Liked / Playlists / Search) */}
         {authUser && (
-          <div className="lg:col-span-12">
+          <div className="min-[720px]:col-span-12">
             <YouTubeLibraryPanel
               user={authUser}
               t={t}

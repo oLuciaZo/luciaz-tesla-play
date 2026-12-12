@@ -293,7 +293,7 @@ export function YouTubeLibraryPanel({
           ))}
         </div>
       ) : activeTab === 'playlists' && !selectedPlaylistTitle ? (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-4 grid gap-3 min-[600px]:grid-cols-2 lg:grid-cols-3">
           {playlists.map((pl) => (
             <button
               key={pl.playlistId}
@@ -322,7 +322,7 @@ export function YouTubeLibraryPanel({
       ) : videos.length === 0 ? (
         <p className="mt-6 text-center text-sm text-[#9aa3b5]">{t.noVideosFound}</p>
       ) : (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-4 grid gap-3 min-[600px]:grid-cols-2 lg:grid-cols-3">
           {videos.map((video) => (
             <div
               key={video.videoId}
