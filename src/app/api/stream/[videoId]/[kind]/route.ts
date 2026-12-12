@@ -17,7 +17,7 @@ const PASSTHROUGH_HEADERS = ['content-type', 'content-length', 'content-range'] 
 
 function fetchUpstream(track: ResolvedTrack, range: ByteRange, signal: AbortSignal): Promise<Response> {
   return fetch(track.url, {
-    headers: { Range: `bytes=${range.start}-${range.end}` },
+    headers: { ...track.requestHeaders, range: `bytes=${range.start}-${range.end}` },
     signal: AbortSignal.any([signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
     redirect: 'follow',
     cache: 'no-store',

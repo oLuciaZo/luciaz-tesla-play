@@ -1,8 +1,9 @@
 import vm from 'node:vm';
-import { Innertube, Platform } from 'youtubei.js';
+import { Constants, Innertube, Platform } from 'youtubei.js';
 import type { Types } from 'youtubei.js';
 import { isValidVideoId } from '@/lib/youtube';
 import { codecFromMimeType, selectStreamFormats, type StreamFormatLike } from './formats';
+import { isDeepRangeReachable, streamHeadersFor, type HeaderMap } from './upstream';
 
 /**
  * Resolves a YouTube video ID into direct googlevideo URLs for one H.264 video track and
@@ -19,6 +20,8 @@ export interface ResolvedTrack {
   contentLength: number | null;
   width: number | null;
   height: number | null;
+  /** Headers googlevideo expects on byte requests for this client's URLs. */
+  requestHeaders: HeaderMap;
 }
 
 export interface ResolvedStream {
@@ -116,12 +119,19 @@ interface DecipherableFormat extends StreamFormatLike {
   decipher: (player?: Innertube['session']['player']) => Promise<string>;
 }
 
+function userAgentFor(client: Types.InnerTubeClient): string | null {
+  const clients = Constants.CLIENTS as Record<string, { USER_AGENT?: string } | undefined>;
+  return clients[client]?.USER_AGENT ?? null;
+}
+
 async function toTrack(
   format: DecipherableFormat,
-  player: Innertube['session']['player']
+  player: Innertube['session']['player'],
+  requestHeaders: HeaderMap
 ): Promise<ResolvedTrack> {
   const url = await format.decipher(player);
   return {
+    requestHeaders,
     url,
     codec: codecFromMimeType(format.mime_type),
     mimeType: format.mime_type,
@@ -156,10 +166,19 @@ async function resolveWithClient(
   }
 
   const player = yt.session.player;
+  const requestHeaders = streamHeadersFor(userAgentFor(client));
   const [video, audio] = await Promise.all([
-    toTrack(selected.video, player),
-    toTrack(selected.audio, player),
+    toTrack(selected.video, player, requestHeaders),
+    toTrack(selected.audio, player, requestHeaders),
   ]);
+
+  const reachable = await Promise.all([
+    isDeepRangeReachable(video.url, video.contentLength, requestHeaders),
+    isDeepRangeReachable(audio.url, audio.contentLength, requestHeaders),
+  ]);
+  if (!reachable.every(Boolean)) {
+    throw new StreamResolveError('googlevideo refused bytes past the start of the stream', 502);
+  }
 
   return {
     videoId,
@@ -191,6 +210,9 @@ export async function resolveStream(videoId: string, maxHeight: number): Promise
   for (const client of configuredClients()) {
     try {
       const stream = await resolveWithClient(yt, videoId, client, maxHeight);
+      if (failures.length > 0) {
+        console.warn(`Stream for ${videoId} resolved with ${client} after:`, failures.join(' | '));
+      }
       remember(key, stream);
       return stream;
     } catch (error) {
