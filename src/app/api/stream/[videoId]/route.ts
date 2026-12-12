@@ -27,8 +27,9 @@ export async function GET(
           codec: stream.video.codec,
           width: stream.video.width,
           height: stream.video.height,
+          contentLength: stream.video.contentLength,
         },
-        audio: { codec: stream.audio.codec },
+        audio: { codec: stream.audio.codec, contentLength: stream.audio.contentLength },
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );

@@ -56,3 +56,12 @@ describe('seek helpers', () => {
     expect(formatPlaybackTime(-3)).toBe('0:00');
   });
 });
+
+describe('splitRange', () => {
+  it('keeps small ranges whole and splits large ones at the cap', async () => {
+    const { splitRange } = await import('@/lib/canvas-player/range-source');
+    expect(splitRange(0, 100, 1000)).toEqual([[0, 100]]);
+    expect(splitRange(0, 2500, 1000)).toEqual([[0, 1000], [1000, 2000], [2000, 2500]]);
+    expect(splitRange(5, 5, 1000)).toEqual([]);
+  });
+});

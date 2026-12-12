@@ -3,6 +3,7 @@ import {
   AudioBufferSink,
   Input,
   UrlSource,
+  type Source,
   VideoSampleSink,
   type VideoSample,
   type WrappedAudioBuffer,
@@ -16,6 +17,7 @@ import {
   mediaTimeAt,
   type ClockAnchor,
 } from './clock';
+import { createRangeSource } from './range-source';
 
 /**
  * Plays a YouTube video by decoding it with WebCodecs (through mediabunny) and drawing each
@@ -375,6 +377,13 @@ interface StreamMetaResponse {
   ok: boolean;
   error?: string;
   durationSeconds?: number | null;
+  video?: { contentLength?: number | null };
+  audio?: { contentLength?: number | null };
+}
+
+/** Exact-range source when the size is known; mediabunny's UrlSource otherwise. */
+function sourceFor(url: string, contentLength: number | null | undefined): Source {
+  return contentLength && contentLength > 0 ? createRangeSource(url, contentLength) : new UrlSource(url);
 }
 
 async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedia> {
@@ -386,8 +395,14 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
   }
 
   const base = `/api/stream/${encodeURIComponent(videoId)}`;
-  const videoInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/video${query}`) });
-  const audioInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/audio${query}`) });
+  const videoInput = new Input({
+    formats: ALL_FORMATS,
+    source: sourceFor(`${base}/video${query}`, meta.video?.contentLength),
+  });
+  const audioInput = new Input({
+    formats: ALL_FORMATS,
+    source: sourceFor(`${base}/audio${query}`, meta.audio?.contentLength),
+  });
 
   try {
     const [videoTrack, audioTrack] = await Promise.all([
