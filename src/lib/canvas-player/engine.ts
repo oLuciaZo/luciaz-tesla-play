@@ -1,12 +1,12 @@
 import {
   ALL_FORMATS,
   AudioBufferSink,
+  CanvasSink,
   Input,
   UrlSource,
   type Source,
-  VideoSampleSink,
-  type VideoSample,
   type WrappedAudioBuffer,
+  type WrappedCanvas,
 } from 'mediabunny';
 import {
   clampSeekTime,
@@ -39,7 +39,12 @@ const AUDIO_POLL_MS = 100;
 interface LoadedMedia {
   videoInput: Input;
   audioInput: Input;
-  videoSink: VideoSampleSink;
+  /**
+   * CanvasSink rather than VideoSampleSink: it copies each frame to a pooled canvas and
+   * closes the decoder's VideoFrame itself, so frames abandoned by a seek cannot pile up
+   * and stall the hardware decoder.
+   */
+  videoSink: CanvasSink;
   audioSink: AudioBufferSink;
   durationSeconds: number | null;
   /** Reads every fragment header so later seeks need no index walk. */
@@ -72,8 +77,8 @@ export class CanvasPlaybackEngine {
   private generation = 0;
   private rafId: number | null = null;
   private scheduledNodes = new Set<AudioBufferSourceNode>();
-  private videoIterator: AsyncGenerator<VideoSample, void, unknown> | null = null;
-  private nextFrame: VideoSample | null = null;
+  private videoIterator: AsyncGenerator<WrappedCanvas, void, unknown> | null = null;
+  private nextFrame: WrappedCanvas | null = null;
   /** Generation whose frame fetch is in flight; a stale fetch must not block a new loop. */
   private fetchingGeneration: number | null = null;
 
@@ -118,9 +123,8 @@ export class CanvasPlaybackEngine {
 
     const generation = this.generation;
     try {
-      const frame = await media.videoSink.getSample(target);
+      const frame = await media.videoSink.getCanvas(target);
       if (frame && generation === this.generation) this.draw(frame);
-      frame?.close();
     } catch (error) {
       if (generation === this.generation) {
         this.setState('error', error instanceof Error ? error : new Error(String(error)));
@@ -174,18 +178,12 @@ export class CanvasPlaybackEngine {
 
     // Start the clock only once the first frame at the new position is decoded; otherwise a
     // seek far into the file leaves the picture frozen while the clock runs ahead of it.
-    const iterator = this.media.videoSink.samples(startAt);
+    const iterator = this.media.videoSink.canvases(startAt);
     this.videoIterator = iterator;
     try {
       const first = await iterator.next();
-      if (generation !== this.generation) {
-        if (!first.done) first.value.close();
-        return;
-      }
-      if (!first.done) {
-        this.draw(first.value);
-        first.value.close();
-      }
+      if (generation !== this.generation) return;
+      if (!first.done) this.draw(first.value);
     } catch (error) {
       if (generation === this.generation) {
         this.setState('error', error instanceof Error ? error : new Error(String(error)));
@@ -249,19 +247,17 @@ export class CanvasPlaybackEngine {
   }
 
   private async drawFirstFrame(generation: number): Promise<void> {
-    const first = await this.media?.videoSink.getSample(0);
+    const first = await this.media?.videoSink.getCanvas(0);
     if (first && generation === this.generation) this.draw(first);
-    first?.close();
   }
 
-  private draw(frame: VideoSample): void {
-    const width = frame.displayWidth;
-    const height = frame.displayHeight;
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+  private draw(frame: WrappedCanvas): void {
+    const source = frame.canvas;
+    if (this.canvas.width !== source.width || this.canvas.height !== source.height) {
+      this.canvas.width = source.width;
+      this.canvas.height = source.height;
     }
-    frame.draw(this.ctx2d, 0, 0, width, height);
+    this.ctx2d.drawImage(source, 0, 0);
   }
 
   private async runAudioLoop(generation: number, startAt: number): Promise<void> {
@@ -329,7 +325,6 @@ export class CanvasPlaybackEngine {
     if (!frame) return;
     if (decideFrame(frame.timestamp, this.currentTime) === 'wait') return;
     this.draw(frame);
-    frame.close();
     this.nextFrame = null;
     void this.fetchNextFrame(generation);
   }
@@ -342,18 +337,13 @@ export class CanvasPlaybackEngine {
     try {
       while (generation === this.generation) {
         const result = await iterator.next();
-        if (result.done) return;
+        if (result.done || generation !== this.generation) return;
         const frame = result.value;
-        if (generation !== this.generation) {
-          frame.close();
-          return;
-        }
         const frameEnd = frame.timestamp + frame.duration;
         if (decideFrame(frame.timestamp, this.currentTime, frameEnd) !== 'skip') {
           this.nextFrame = frame;
           return;
         }
-        frame.close();
       }
     } catch (error) {
       if (generation === this.generation) {
@@ -378,7 +368,6 @@ export class CanvasPlaybackEngine {
     this.scheduledNodes.clear();
     void this.videoIterator?.return();
     this.videoIterator = null;
-    this.nextFrame?.close();
     this.nextFrame = null;
   }
 
@@ -438,7 +427,7 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
     return {
       videoInput,
       audioInput,
-      videoSink: new VideoSampleSink(videoTrack),
+      videoSink: new CanvasSink(videoTrack, { poolSize: 3 }),
       audioSink: new AudioBufferSink(audioTrack),
       durationSeconds: meta.durationSeconds ?? null,
       indexTracks: async () => {
