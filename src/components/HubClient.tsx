@@ -26,6 +26,8 @@ import { DeviceLoginModal } from '@/components/DeviceLoginModal';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { YouTubeLibraryPanel } from '@/components/YouTubeLibraryPanel';
 import { YouTubePlayer } from '@/components/YouTubePlayer';
+import { CanvasYouTubePlayer } from '@/components/CanvasYouTubePlayer';
+import { isCanvasPlaybackSupported } from '@/lib/canvas-player/engine';
 import { useLocale } from '@/hooks/useLocale';
 import type { AuthUser } from '@/lib/auth-types';
 import type { ControlAction, RoomState, SendMode } from '@/lib/types';
@@ -266,6 +268,18 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
     [sendControl]
   );
 
+  const [isCanvasSupported, setIsCanvasSupported] = useState(false);
+  const [canvasFailedVideoId, setCanvasFailedVideoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsCanvasSupported(isCanvasPlaybackSupported());
+  }, []);
+
+  const handleCanvasFallback = useCallback((failedVideoId: string, error: Error) => {
+    console.warn(`Canvas player fell back to the YouTube player for ${failedVideoId}:`, error.message);
+    setCanvasFailedVideoId(failedVideoId);
+  }, []);
+
   const handlePlayerStateChange = useCallback(
     (nextStatus: 'PLAYING' | 'PAUSED') => {
       if (!room || room.status === nextStatus) return;
@@ -418,13 +432,33 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                     : 'h-full w-full'
                 }
               >
-                {currentVideoId ? (
-                  <YouTubePlayer
+                {currentVideoId && isCanvasSupported && canvasFailedVideoId !== currentVideoId ? (
+                  <CanvasYouTubePlayer
                     videoId={currentVideoId}
                     status={room?.status ?? 'PLAYING'}
+                    labels={{
+                      tapToPlay: t.canvasTapToPlay,
+                      loading: t.canvasLoading,
+                      engineBadge: t.canvasEngineBadge,
+                    }}
                     onEnded={handleVideoEnded}
                     onPlayStateChange={handlePlayerStateChange}
+                    onFallback={handleCanvasFallback}
                   />
+                ) : currentVideoId ? (
+                  <div className="relative h-full w-full">
+                    <YouTubePlayer
+                      videoId={currentVideoId}
+                      status={room?.status ?? 'PLAYING'}
+                      onEnded={handleVideoEnded}
+                      onPlayStateChange={handlePlayerStateChange}
+                    />
+                    {isCanvasSupported && canvasFailedVideoId === currentVideoId && (
+                      <span className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/70">
+                        {t.canvasFallbackNotice}
+                      </span>
+                    )}
+                  </div>
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(62,106,225,0.14),#0a0b0f_70%)] p-6 text-center">
                     <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#12141a] text-[#3e6ae1]">

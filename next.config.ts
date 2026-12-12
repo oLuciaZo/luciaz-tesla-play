@@ -5,6 +5,8 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // youtubei.js resolves its Node platform build at runtime; keep it out of the server bundle.
+  serverExternalPackages: ['youtubei.js'],
 };
 
 export default nextConfig;

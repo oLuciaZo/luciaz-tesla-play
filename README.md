@@ -7,6 +7,7 @@ Designed from [`tesla_media_hub_system_design.md`](./tesla_media_hub_system_desi
 - **Dual-Mode Car Dashboard (`/hub`)**:
   - **Direct YouTube Mode**: Open `youtube.com` or `m.youtube.com` inside the Fullscreen Overlay window (supports personal YouTube login).
   - **Companion QR Remote Mode**: Displays a 4-digit Room Code, locally generated QR code, YouTube Embed player with auto-advance queue, Theater View toggle with an always-available Floating Home button, and direct link paste input.
+- **Canvas Player (WebCodecs)**: When the car browser supports WebCodecs, the hub plays videos without a `<video>` element. The server resolves an H.264 + AAC stream with `youtubei.js` and proxies byte ranges same-origin (`/api/stream/[videoId]/[kind]`); the browser demuxes and decodes with `mediabunny`, draws frames on a `<canvas>`, and plays audio through Web Audio. Any failure falls back to the YouTube embed for that video.
 - **Passenger Mobile Remote (`/remote`)**: Mobile-first interface to paste YouTube links from a phone, play immediately or queue videos, and control Play/Pause/Next in real time via SSE.
 - **Bilingual UI**: Switch between English (`EN`) and Thai (`ไทย`) at any time.
 

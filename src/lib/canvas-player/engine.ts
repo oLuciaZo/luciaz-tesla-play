@@ -1,0 +1,345 @@
+import {
+  ALL_FORMATS,
+  AudioBufferSink,
+  CanvasSink,
+  Input,
+  UrlSource,
+  type WrappedAudioBuffer,
+  type WrappedCanvas,
+} from 'mediabunny';
+import {
+  contextTimeFor,
+  decideFrame,
+  hasEnded,
+  isAudioTooFarAhead,
+  mediaTimeAt,
+  type ClockAnchor,
+} from './clock';
+
+/**
+ * Plays a YouTube video by decoding it with WebCodecs (through mediabunny) and drawing each
+ * frame onto a <canvas>, with audio played through the Web Audio API.
+ *
+ * No <video> element is involved, so a browser that freezes <video> playback (as Tesla's
+ * does outside Park) keeps drawing frames. Bytes come from the same-origin proxy at
+ * /api/stream/[videoId]/[kind].
+ */
+
+export type EngineState = 'idle' | 'loading' | 'playing' | 'paused' | 'needs-gesture' | 'ended' | 'error';
+
+export interface EngineCallbacks {
+  onState: (state: EngineState, error?: Error) => void;
+}
+
+const AUDIO_POLL_MS = 100;
+
+interface LoadedMedia {
+  videoInput: Input;
+  audioInput: Input;
+  canvasSink: CanvasSink;
+  audioSink: AudioBufferSink;
+  durationSeconds: number | null;
+}
+
+export function isCanvasPlaybackSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    typeof window.VideoDecoder === 'function' &&
+    typeof window.AudioDecoder === 'function' &&
+    typeof window.AudioContext === 'function'
+  );
+}
+
+export class CanvasPlaybackEngine {
+  private readonly ctx2d: CanvasRenderingContext2D;
+  private audioContext: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private media: LoadedMedia | null = null;
+  private state: EngineState = 'idle';
+
+  private anchor: ClockAnchor = { contextTime: 0, mediaTime: 0 };
+  private pausedAt = 0;
+  /** Bumped on every play/pause/load so stale async loops stop themselves. */
+  private generation = 0;
+  private rafId: number | null = null;
+  private scheduledNodes = new Set<AudioBufferSourceNode>();
+  private videoIterator: AsyncGenerator<WrappedCanvas, void, unknown> | null = null;
+  private nextFrame: WrappedCanvas | null = null;
+  private fetchingFrame = false;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly callbacks: EngineCallbacks
+  ) {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Canvas 2D context is unavailable');
+    this.ctx2d = ctx;
+  }
+
+  get currentTime(): number {
+    if (this.state !== 'playing' || !this.audioContext) return this.pausedAt;
+    return mediaTimeAt(this.anchor, this.audioContext.currentTime);
+  }
+
+  async load(videoId: string, maxHeight: number, autoplay: boolean): Promise<void> {
+    this.stopLoops();
+    this.disposeMedia();
+    const generation = this.generation;
+    this.pausedAt = 0;
+    this.setState('loading');
+
+    try {
+      const media = await openMedia(videoId, maxHeight);
+      if (generation !== this.generation) {
+        media.videoInput.dispose();
+        media.audioInput.dispose();
+        return;
+      }
+      this.media = media;
+      await this.drawFirstFrame(generation);
+      if (autoplay) await this.play();
+      else this.setState('paused');
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.setState('error', error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  async play(): Promise<void> {
+    if (!this.media || this.state === 'playing') return;
+    if (this.state === 'ended') this.pausedAt = 0;
+
+    const audioContext = this.ensureAudioContext();
+    if (audioContext.state === 'suspended') {
+      await audioContext.resume().catch(() => undefined);
+    }
+    if (audioContext.state !== 'running') {
+      // Browsers only start audio after a user gesture; the UI shows a "tap to play" button.
+      this.setState('needs-gesture');
+      return;
+    }
+
+    this.stopLoops();
+    const generation = this.generation;
+    this.anchor = { contextTime: audioContext.currentTime, mediaTime: this.pausedAt };
+    this.setState('playing');
+    void this.runAudioLoop(generation, this.pausedAt);
+    this.startVideoLoop(generation, this.pausedAt);
+  }
+
+  pause(): void {
+    if (this.state !== 'playing') return;
+    this.pausedAt = this.currentTime;
+    this.stopLoops();
+    this.setState('paused');
+  }
+
+  setMuted(muted: boolean): void {
+    if (this.gainNode) this.gainNode.gain.value = muted ? 0 : 1;
+  }
+
+  destroy(): void {
+    this.stopLoops();
+    this.disposeMedia();
+    void this.audioContext?.close().catch(() => undefined);
+    this.audioContext = null;
+    this.state = 'idle';
+  }
+
+  private ensureAudioContext(): AudioContext {
+    if (!this.audioContext) {
+      this.audioContext = new AudioContext({ latencyHint: 'playback' });
+      this.gainNode = this.audioContext.createGain();
+      this.gainNode.connect(this.audioContext.destination);
+    }
+    return this.audioContext;
+  }
+
+  private setState(state: EngineState, error?: Error): void {
+    this.state = state;
+    this.callbacks.onState(state, error);
+  }
+
+  private async drawFirstFrame(generation: number): Promise<void> {
+    const first = await this.media?.canvasSink.getCanvas(0);
+    if (first && generation === this.generation) this.draw(first);
+  }
+
+  private draw(frame: WrappedCanvas): void {
+    const source = frame.canvas;
+    if (this.canvas.width !== source.width || this.canvas.height !== source.height) {
+      this.canvas.width = source.width;
+      this.canvas.height = source.height;
+    }
+    this.ctx2d.drawImage(source, 0, 0);
+  }
+
+  private async runAudioLoop(generation: number, startAt: number): Promise<void> {
+    const media = this.media;
+    const audioContext = this.audioContext;
+    const gainNode = this.gainNode;
+    if (!media || !audioContext || !gainNode) return;
+
+    const iterator = media.audioSink.buffers(startAt);
+    try {
+      for await (const wrapped of iterator) {
+        if (generation !== this.generation) break;
+        this.scheduleAudio(wrapped, audioContext, gainNode);
+        while (generation === this.generation && isAudioTooFarAhead(wrapped.timestamp, this.currentTime)) {
+          await sleep(AUDIO_POLL_MS);
+        }
+      }
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally {
+      await iterator.return();
+    }
+  }
+
+  private scheduleAudio(wrapped: WrappedAudioBuffer, audioContext: AudioContext, gainNode: GainNode): void {
+    const node = audioContext.createBufferSource();
+    node.buffer = wrapped.buffer;
+    node.connect(gainNode);
+
+    const startAt = contextTimeFor(this.anchor, wrapped.timestamp);
+    if (startAt >= audioContext.currentTime) {
+      node.start(startAt);
+    } else {
+      // Part of this buffer is already in the past: start mid-buffer to stay in sync.
+      node.start(audioContext.currentTime, audioContext.currentTime - startAt);
+    }
+    this.scheduledNodes.add(node);
+    node.onended = () => this.scheduledNodes.delete(node);
+  }
+
+  private startVideoLoop(generation: number, startAt: number): void {
+    const media = this.media;
+    if (!media) return;
+    this.videoIterator = media.canvasSink.canvases(startAt);
+    this.nextFrame = null;
+    void this.fetchNextFrame(generation);
+
+    const tick = () => {
+      if (generation !== this.generation) return;
+      this.renderDueFrame(generation);
+      if (hasEnded(this.currentTime, media.durationSeconds)) {
+        this.pausedAt = media.durationSeconds ?? this.currentTime;
+        this.stopLoops();
+        this.setState('ended');
+        return;
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private renderDueFrame(generation: number): void {
+    const frame = this.nextFrame;
+    if (!frame) return;
+    if (decideFrame(frame.timestamp, this.currentTime) === 'wait') return;
+    this.draw(frame);
+    this.nextFrame = null;
+    void this.fetchNextFrame(generation);
+  }
+
+  /** Pulls frames until one is not already overdue, so slow decoding drops frames, not sync. */
+  private async fetchNextFrame(generation: number): Promise<void> {
+    if (this.fetchingFrame || !this.videoIterator) return;
+    this.fetchingFrame = true;
+    try {
+      while (generation === this.generation) {
+        const result = await this.videoIterator.next();
+        if (generation !== this.generation || result.done) return;
+        const frame = result.value;
+        const frameEnd = frame.timestamp + frame.duration;
+        if (decideFrame(frame.timestamp, this.currentTime, frameEnd) !== 'skip') {
+          this.nextFrame = frame;
+          return;
+        }
+      }
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally {
+      this.fetchingFrame = false;
+    }
+  }
+
+  private stopLoops(): void {
+    this.generation += 1;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    for (const node of this.scheduledNodes) {
+      try {
+        node.stop();
+      } catch {
+        // Node never started; nothing to stop.
+      }
+    }
+    this.scheduledNodes.clear();
+    void this.videoIterator?.return();
+    this.videoIterator = null;
+    this.nextFrame = null;
+  }
+
+  private disposeMedia(): void {
+    this.media?.videoInput.dispose();
+    this.media?.audioInput.dispose();
+    this.media = null;
+  }
+}
+
+interface StreamMetaResponse {
+  ok: boolean;
+  error?: string;
+  durationSeconds?: number | null;
+}
+
+async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedia> {
+  const query = `?h=${maxHeight}`;
+  const metaRes = await fetch(`/api/stream/${encodeURIComponent(videoId)}${query}`, { cache: 'no-store' });
+  const meta = (await metaRes.json().catch(() => ({ ok: false }))) as StreamMetaResponse;
+  if (!metaRes.ok || !meta.ok) {
+    throw new Error(meta.error || `Stream lookup failed (${metaRes.status})`);
+  }
+
+  const base = `/api/stream/${encodeURIComponent(videoId)}`;
+  const videoInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/video${query}`) });
+  const audioInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/audio${query}`) });
+
+  try {
+    const [videoTrack, audioTrack] = await Promise.all([
+      videoInput.getPrimaryVideoTrack(),
+      audioInput.getPrimaryAudioTrack(),
+    ]);
+    if (!videoTrack || !audioTrack) throw new Error('Stream is missing a video or audio track');
+
+    const [canDecodeVideo, canDecodeAudio] = await Promise.all([
+      videoTrack.canDecode(),
+      audioTrack.canDecode(),
+    ]);
+    if (!canDecodeVideo || !canDecodeAudio) {
+      throw new Error('This browser cannot decode the stream with WebCodecs');
+    }
+
+    return {
+      videoInput,
+      audioInput,
+      canvasSink: new CanvasSink(videoTrack, { poolSize: 2 }),
+      audioSink: new AudioBufferSink(audioTrack),
+      durationSeconds: meta.durationSeconds ?? null,
+    };
+  } catch (error) {
+    videoInput.dispose();
+    audioInput.dispose();
+    throw error;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

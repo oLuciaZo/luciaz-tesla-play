@@ -33,6 +33,10 @@ export interface Dictionary {
   expandCinemaBtn: string;
   nowPlayingLabel: string;
   standbyTitle: string;
+  canvasTapToPlay: string;
+  canvasLoading: string;
+  canvasEngineBadge: string;
+  canvasFallbackNotice: string;
   standbySubtitle: string;
   upNextTitle: string;
   emptyQueueTitle: string;
@@ -134,6 +138,10 @@ const en: Dictionary = {
   expandCinemaBtn: 'Theater View',
   nowPlayingLabel: 'Now Playing',
   standbyTitle: 'Ready for Takeoff',
+  canvasTapToPlay: 'Tap to play with sound',
+  canvasLoading: 'Loading video…',
+  canvasEngineBadge: 'Canvas player',
+  canvasFallbackNotice: 'Canvas player unavailable for this video, using the YouTube player',
   standbySubtitle:
     'Scan the QR code on the right with a passenger phone, or paste any YouTube link below to start playing.',
   upNextTitle: 'Up Next Queue',
@@ -241,6 +249,10 @@ const th: Dictionary = {
   expandCinemaBtn: 'ขยายเต็มจอ',
   nowPlayingLabel: 'กำลังเล่น',
   standbyTitle: 'พร้อมรับคำสั่งจากผู้โดยสาร',
+  canvasTapToPlay: 'แตะเพื่อเล่นพร้อมเสียง',
+  canvasLoading: 'กำลังโหลดวิดีโอ…',
+  canvasEngineBadge: 'ตัวเล่นแบบ Canvas',
+  canvasFallbackNotice: 'วิดีโอนี้เล่นแบบ Canvas ไม่ได้ จึงใช้ตัวเล่น YouTube แทน',
   standbySubtitle:
     'สแกน QR Code ด้านขวาด้วยมือถือผู้โดยสาร หรือวางลิงก์ YouTube ด้านล่างเพื่อเริ่มเล่นทันที',
   upNextTitle: 'คิวถัดไป',
