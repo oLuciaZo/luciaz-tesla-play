@@ -67,7 +67,8 @@ export class CanvasPlaybackEngine {
   private scheduledNodes = new Set<AudioBufferSourceNode>();
   private videoIterator: AsyncGenerator<WrappedCanvas, void, unknown> | null = null;
   private nextFrame: WrappedCanvas | null = null;
-  private fetchingFrame = false;
+  /** Generation whose frame fetch is in flight; a stale fetch must not block a new loop. */
+  private fetchingGeneration: number | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -283,11 +284,12 @@ export class CanvasPlaybackEngine {
 
   /** Pulls frames until one is not already overdue, so slow decoding drops frames, not sync. */
   private async fetchNextFrame(generation: number): Promise<void> {
-    if (this.fetchingFrame || !this.videoIterator) return;
-    this.fetchingFrame = true;
+    const iterator = this.videoIterator;
+    if (!iterator || this.fetchingGeneration === generation) return;
+    this.fetchingGeneration = generation;
     try {
       while (generation === this.generation) {
-        const result = await this.videoIterator.next();
+        const result = await iterator.next();
         if (generation !== this.generation || result.done) return;
         const frame = result.value;
         const frameEnd = frame.timestamp + frame.duration;
@@ -301,7 +303,7 @@ export class CanvasPlaybackEngine {
         this.setState('error', error instanceof Error ? error : new Error(String(error)));
       }
     } finally {
-      this.fetchingFrame = false;
+      if (this.fetchingGeneration === generation) this.fetchingGeneration = null;
     }
   }
 
