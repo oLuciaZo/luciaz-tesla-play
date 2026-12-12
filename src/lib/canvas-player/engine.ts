@@ -42,7 +42,12 @@ interface LoadedMedia {
   videoSink: VideoSampleSink;
   audioSink: AudioBufferSink;
   durationSeconds: number | null;
+  /** Reads every fragment header so later seeks need no index walk. */
+  indexTracks: () => Promise<void>;
 }
+
+/** Delay before indexing in the background, so it does not compete with startup. */
+const BACKGROUND_INDEX_DELAY_MS = 3_000;
 
 export function isCanvasPlaybackSupported(): boolean {
   return (
@@ -138,6 +143,7 @@ export class CanvasPlaybackEngine {
         return;
       }
       this.media = media;
+      this.scheduleBackgroundIndex(media);
       await this.drawFirstFrame(generation);
       if (autoplay) await this.play();
       else this.setState('paused');
@@ -216,6 +222,16 @@ export class CanvasPlaybackEngine {
     void this.audioContext?.close().catch(() => undefined);
     this.audioContext = null;
     this.state = 'idle';
+  }
+
+  private scheduleBackgroundIndex(media: LoadedMedia): void {
+    setTimeout(() => {
+      if (this.media !== media) return;
+      media.indexTracks().catch((error: unknown) => {
+        // Seeking still works without the index; it is just slower the first time.
+        if (this.media === media) console.warn('Background stream indexing failed:', error);
+      });
+    }, BACKGROUND_INDEX_DELAY_MS);
   }
 
   private ensureAudioContext(): AudioContext {
@@ -425,6 +441,9 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
       videoSink: new VideoSampleSink(videoTrack),
       audioSink: new AudioBufferSink(audioTrack),
       durationSeconds: meta.durationSeconds ?? null,
+      indexTracks: async () => {
+        await Promise.all([videoTrack.computeDuration(), audioTrack.computeDuration()]);
+      },
     };
   } catch (error) {
     videoInput.dispose();
