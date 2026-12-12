@@ -1,8 +1,10 @@
 import vm from 'node:vm';
-import { Innertube, Platform } from 'youtubei.js';
+import { Constants, Innertube, Platform } from 'youtubei.js';
 import type { Types } from 'youtubei.js';
 import { isValidVideoId } from '@/lib/youtube';
 import { codecFromMimeType, selectStreamFormats, type StreamFormatLike } from './formats';
+import { isDeepRangeReachable, streamHeadersFor, type HeaderMap } from './upstream';
+import { mintSessionPoToken } from './po-token';
 
 /**
  * Resolves a YouTube video ID into direct googlevideo URLs for one H.264 video track and
@@ -19,6 +21,8 @@ export interface ResolvedTrack {
   contentLength: number | null;
   width: number | null;
   height: number | null;
+  /** Headers googlevideo expects on byte requests for this client's URLs. */
+  requestHeaders: HeaderMap;
 }
 
 export interface ResolvedStream {
@@ -40,8 +44,9 @@ export class StreamResolveError extends Error {
   }
 }
 
-const DEFAULT_CLIENTS = ['ANDROID_VR', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
+const DEFAULT_CLIENTS = ['VISIONOS', 'ANDROID_VR', 'IOS', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
 const DECIPHER_TIMEOUT_MS = 2_000;
+const CUT_OFF_MESSAGE = 'googlevideo refused bytes past the start of the stream';
 const CACHE_MAX_ENTRIES = 50;
 /** Refresh URLs well before googlevideo's own expiry (usually ~6 h). */
 const URL_SAFETY_MARGIN_MS = 30 * 60 * 1000;
@@ -65,16 +70,55 @@ Platform.shim.eval = (data: Types.BuildScriptResult, env: Record<string, Types.V
     { timeout: DECIPHER_TIMEOUT_MS }
   );
 
-let innertubePromise: Promise<Innertube> | null = null;
+/** How long to keep an Innertube without a PO token before trying to mint one again. */
+const NO_TOKEN_RETRY_MS = 10 * 60 * 1000;
 
-function getInnertube(): Promise<Innertube> {
-  if (!innertubePromise) {
-    innertubePromise = Innertube.create({ retrieve_player: true }).catch((error: unknown) => {
-      innertubePromise = null;
-      throw error;
-    });
+interface InnertubeSession {
+  yt: Innertube;
+  hasPoToken: boolean;
+  expiresAt: number;
+}
+
+let sessionPromise: Promise<InnertubeSession> | null = null;
+
+function isPoTokenEnabled(): boolean {
+  return process.env.YT_PO_TOKEN?.trim().toLowerCase() !== 'off';
+}
+
+/**
+ * Creates an Innertube whose stream URLs carry a session-bound PO token (`pot=`), which
+ * googlevideo needs to serve a whole file. Falls back to a token-less session when minting
+ * fails, so short videos and the metadata endpoint keep working.
+ */
+async function createSession(): Promise<InnertubeSession> {
+  if (isPoTokenEnabled()) {
+    try {
+      const bootstrap = await Innertube.create({ retrieve_player: false });
+      const minted = await mintSessionPoToken(bootstrap);
+      const yt = await Innertube.create({
+        retrieve_player: true,
+        po_token: minted.poToken,
+        visitor_data: minted.visitorData,
+      });
+      return { yt, hasPoToken: true, expiresAt: minted.expiresAt };
+    } catch (error) {
+      console.error('PO token minting failed; continuing without one:', error);
+    }
   }
-  return innertubePromise;
+  const yt = await Innertube.create({ retrieve_player: true });
+  return { yt, hasPoToken: false, expiresAt: Date.now() + NO_TOKEN_RETRY_MS };
+}
+
+async function getInnertube(forceNew = false): Promise<Innertube> {
+  const current = !forceNew && sessionPromise ? await sessionPromise.catch(() => null) : null;
+  if (current && current.expiresAt > Date.now()) return current.yt;
+
+  const next = createSession();
+  sessionPromise = next;
+  next.catch(() => {
+    if (sessionPromise === next) sessionPromise = null;
+  });
+  return (await next).yt;
 }
 
 function configuredClients(): Types.InnerTubeClient[] {
@@ -116,12 +160,19 @@ interface DecipherableFormat extends StreamFormatLike {
   decipher: (player?: Innertube['session']['player']) => Promise<string>;
 }
 
+function userAgentFor(client: Types.InnerTubeClient): string | null {
+  const clients = Constants.CLIENTS as Record<string, { USER_AGENT?: string } | undefined>;
+  return clients[client]?.USER_AGENT ?? null;
+}
+
 async function toTrack(
   format: DecipherableFormat,
-  player: Innertube['session']['player']
+  player: Innertube['session']['player'],
+  requestHeaders: HeaderMap
 ): Promise<ResolvedTrack> {
   const url = await format.decipher(player);
   return {
+    requestHeaders,
     url,
     codec: codecFromMimeType(format.mime_type),
     mimeType: format.mime_type,
@@ -156,10 +207,19 @@ async function resolveWithClient(
   }
 
   const player = yt.session.player;
+  const requestHeaders = streamHeadersFor(userAgentFor(client));
   const [video, audio] = await Promise.all([
-    toTrack(selected.video, player),
-    toTrack(selected.audio, player),
+    toTrack(selected.video, player, requestHeaders),
+    toTrack(selected.audio, player, requestHeaders),
   ]);
+
+  const reachable = await Promise.all([
+    isDeepRangeReachable(video.url, video.contentLength, requestHeaders),
+    isDeepRangeReachable(audio.url, audio.contentLength, requestHeaders),
+  ]);
+  if (!reachable.every(Boolean)) {
+    throw new StreamResolveError(CUT_OFF_MESSAGE, 502);
+  }
 
   return {
     videoId,
@@ -185,22 +245,41 @@ export async function resolveStream(videoId: string, maxHeight: number): Promise
   if (cached && cached.expiresAt > Date.now()) return cached;
   cache.delete(key);
 
-  const yt = await getInnertube();
   const failures: string[] = [];
-
-  for (const client of configuredClients()) {
-    try {
-      const stream = await resolveWithClient(yt, videoId, client, maxHeight);
+  // googlevideo starts cutting off a session's streams after a while; a fresh session
+  // (new visitor data and, when available, a new PO token) usually gets whole files again.
+  for (const forceNewSession of [false, true]) {
+    const yt = await getInnertube(forceNewSession);
+    const stream = await tryClients(yt, videoId, maxHeight, failures);
+    if (stream) {
+      if (failures.length > 0) {
+        console.warn(`Stream for ${videoId} resolved with ${stream.client} after:`, failures.join(' | '));
+      }
       remember(key, stream);
       return stream;
+    }
+    if (!failures.some((f) => f.endsWith(CUT_OFF_MESSAGE))) break;
+  }
+
+  console.error(`Stream resolve failed for ${videoId}:`, failures.join(' | '));
+  throw new StreamResolveError('Could not get a playable stream for this video', 502);
+}
+
+async function tryClients(
+  yt: Innertube,
+  videoId: string,
+  maxHeight: number,
+  failures: string[]
+): Promise<ResolvedStream | null> {
+  for (const client of configuredClients()) {
+    try {
+      return await resolveWithClient(yt, videoId, client, maxHeight);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${client}: ${message}`);
     }
   }
-
-  console.error(`Stream resolve failed for ${videoId}:`, failures.join(' | '));
-  throw new StreamResolveError('Could not get a playable stream for this video', 502);
+  return null;
 }
 
 /** Drops a cached entry, e.g. after googlevideo answers 403 for an expired URL. */

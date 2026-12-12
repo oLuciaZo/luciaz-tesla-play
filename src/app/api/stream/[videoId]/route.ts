@@ -22,12 +22,14 @@ export async function GET(
         ok: true,
         videoId: stream.videoId,
         durationSeconds: stream.durationSeconds,
+        client: stream.client,
         video: {
           codec: stream.video.codec,
           width: stream.video.width,
           height: stream.video.height,
+          contentLength: stream.video.contentLength,
         },
-        audio: { codec: stream.audio.codec },
+        audio: { codec: stream.audio.codec, contentLength: stream.audio.contentLength },
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );

@@ -21,8 +21,8 @@ const stream = (suffix = '') => ({
   videoId: 'dQw4w9WgXcQ',
   durationSeconds: 212,
   client: 'ANDROID_VR',
-  video: { url: `https://rr1.googlevideo.com/video${suffix}`, codec: 'avc1.4d401f', mimeType: 'video/mp4', contentLength: 1000, width: 1280, height: 720 },
-  audio: { url: `https://rr1.googlevideo.com/audio${suffix}`, codec: 'mp4a.40.2', mimeType: 'audio/mp4', contentLength: 500, width: null, height: null },
+  video: { url: `https://rr1.googlevideo.com/video${suffix}`, codec: 'avc1.4d401f', mimeType: 'video/mp4', contentLength: 1000, width: 1280, height: 720, requestHeaders: { 'user-agent': 'test-ua' } },
+  audio: { url: `https://rr1.googlevideo.com/audio${suffix}`, codec: 'mp4a.40.2', mimeType: 'audio/mp4', contentLength: 500, width: null, height: null, requestHeaders: { 'user-agent': 'test-ua' } },
   expiresAt: Date.now() + 60_000,
 });
 
@@ -74,7 +74,7 @@ describe('stream routes', () => {
     expect(res.status).toBe(206);
     expect(res.headers.get('content-range')).toBe('bytes 990-999/1000');
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://rr1.googlevideo.com/video');
-    expect(fetchMock.mock.calls[0]?.[1].headers).toEqual({ Range: 'bytes=990-999' });
+    expect(fetchMock.mock.calls[0]?.[1].headers).toEqual({ 'user-agent': 'test-ua', range: 'bytes=990-999' });
     expect(await res.text()).toBe('abc');
   });
 

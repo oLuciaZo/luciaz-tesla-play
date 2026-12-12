@@ -50,3 +50,21 @@ export function isAudioTooFarAhead(bufferTimestamp: number, playhead: number): b
 export function hasEnded(playhead: number, durationSeconds: number | null): boolean {
   return durationSeconds !== null && durationSeconds > 0 && playhead >= durationSeconds;
 }
+
+/** Keeps a seek target inside the video, leaving a small gap before the end. */
+export const SEEK_END_GAP_SECONDS = 0.5;
+
+export function clampSeekTime(target: number, durationSeconds: number | null): number {
+  if (!Number.isFinite(target) || target < 0) return 0;
+  if (durationSeconds === null || durationSeconds <= 0) return target;
+  return Math.min(target, Math.max(0, durationSeconds - SEEK_END_GAP_SECONDS));
+}
+
+/** Formats seconds as m:ss, or h:mm:ss for an hour or longer. */
+export function formatPlaybackTime(seconds: number): string {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}

@@ -275,6 +275,10 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
     setIsCanvasSupported(isCanvasPlaybackSupported());
   }, []);
 
+  // The canvas player's seek bar runs along the bottom edge, so overlays move to the top.
+  const isCanvasPlayerActive =
+    isCanvasSupported && !!room?.currentVideoId && canvasFailedVideoId !== room.currentVideoId;
+
   const handleCanvasFallback = useCallback((failedVideoId: string, error: Error) => {
     console.warn(`Canvas player fell back to the YouTube player for ${failedVideoId}:`, error.message);
     setCanvasFailedVideoId(failedVideoId);
@@ -440,6 +444,11 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                       tapToPlay: t.canvasTapToPlay,
                       loading: t.canvasLoading,
                       engineBadge: t.canvasEngineBadge,
+                      play: t.canvasPlay,
+                      pause: t.canvasPause,
+                      back: t.canvasBack10,
+                      forward: t.canvasForward10,
+                      seek: t.canvasSeek,
                     }}
                     onEnded={handleVideoEnded}
                     onPlayStateChange={handlePlayerStateChange}
@@ -480,7 +489,7 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
                 type="button"
                 onClick={() => toggleTheaterFullscreen(true)}
                 aria-label={t.expandCinemaBtn}
-                className="absolute right-3 bottom-3 inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-black/90"
+                className={`absolute right-3 ${isCanvasPlayerActive ? 'top-3' : 'bottom-3'} inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/20 bg-black/75 px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-black/90`}
               >
                 <Maximize2 className="h-4 w-4" aria-hidden="true" />
                 <span>{t.expandCinemaBtn}</span>

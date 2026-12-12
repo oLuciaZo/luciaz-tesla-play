@@ -4,10 +4,12 @@ import {
   CanvasSink,
   Input,
   UrlSource,
+  type Source,
   type WrappedAudioBuffer,
   type WrappedCanvas,
 } from 'mediabunny';
 import {
+  clampSeekTime,
   contextTimeFor,
   decideFrame,
   hasEnded,
@@ -15,6 +17,7 @@ import {
   mediaTimeAt,
   type ClockAnchor,
 } from './clock';
+import { createRangeSource } from './range-source';
 
 /**
  * Plays a YouTube video by decoding it with WebCodecs (through mediabunny) and drawing each
@@ -36,10 +39,20 @@ const AUDIO_POLL_MS = 100;
 interface LoadedMedia {
   videoInput: Input;
   audioInput: Input;
-  canvasSink: CanvasSink;
+  /**
+   * CanvasSink rather than VideoSampleSink: it copies each frame to a pooled canvas and
+   * closes the decoder's VideoFrame itself, so frames abandoned by a seek cannot pile up
+   * and stall the hardware decoder.
+   */
+  videoSink: CanvasSink;
   audioSink: AudioBufferSink;
   durationSeconds: number | null;
+  /** Reads every fragment header so later seeks need no index walk. */
+  indexTracks: () => Promise<void>;
 }
+
+/** Delay before indexing in the background, so it does not compete with startup. */
+const BACKGROUND_INDEX_DELAY_MS = 3_000;
 
 export function isCanvasPlaybackSupported(): boolean {
   return (
@@ -66,7 +79,8 @@ export class CanvasPlaybackEngine {
   private scheduledNodes = new Set<AudioBufferSourceNode>();
   private videoIterator: AsyncGenerator<WrappedCanvas, void, unknown> | null = null;
   private nextFrame: WrappedCanvas | null = null;
-  private fetchingFrame = false;
+  /** Generation whose frame fetch is in flight; a stale fetch must not block a new loop. */
+  private fetchingGeneration: number | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -80,6 +94,42 @@ export class CanvasPlaybackEngine {
   get currentTime(): number {
     if (this.state !== 'playing' || !this.audioContext) return this.pausedAt;
     return mediaTimeAt(this.anchor, this.audioContext.currentTime);
+  }
+
+  get durationSeconds(): number | null {
+    return this.media?.durationSeconds ?? null;
+  }
+
+  /**
+   * Jumps to `targetSeconds`. While playing, the audio and video loops restart from the new
+   * position; while paused, the frame at that position is drawn so the picture updates.
+   */
+  async seek(targetSeconds: number): Promise<void> {
+    const media = this.media;
+    if (!media) return;
+    const target = clampSeekTime(targetSeconds, media.durationSeconds);
+    // A seek during the wait for a first frame keeps the intent to play.
+    const wasPlaying = this.state === 'playing' || this.state === 'loading';
+
+    this.stopLoops();
+    this.pausedAt = target;
+
+    if (wasPlaying) {
+      this.state = 'paused';
+      await this.play();
+      return;
+    }
+    if (this.state === 'ended') this.setState('paused');
+
+    const generation = this.generation;
+    try {
+      const frame = await media.videoSink.getCanvas(target);
+      if (frame && generation === this.generation) this.draw(frame);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+    }
   }
 
   async load(videoId: string, maxHeight: number, autoplay: boolean): Promise<void> {
@@ -97,6 +147,7 @@ export class CanvasPlaybackEngine {
         return;
       }
       this.media = media;
+      this.scheduleBackgroundIndex(media);
       await this.drawFirstFrame(generation);
       if (autoplay) await this.play();
       else this.setState('paused');
@@ -122,13 +173,37 @@ export class CanvasPlaybackEngine {
 
     this.stopLoops();
     const generation = this.generation;
-    this.anchor = { contextTime: audioContext.currentTime, mediaTime: this.pausedAt };
+    const startAt = this.pausedAt;
+    this.setState('loading');
+
+    // Start the clock only once the first frame at the new position is decoded; otherwise a
+    // seek far into the file leaves the picture frozen while the clock runs ahead of it.
+    const iterator = this.media.videoSink.canvases(startAt);
+    this.videoIterator = iterator;
+    try {
+      const first = await iterator.next();
+      if (generation !== this.generation) return;
+      if (!first.done) this.draw(first.value);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+      return;
+    }
+
+    this.anchor = { contextTime: audioContext.currentTime, mediaTime: startAt };
     this.setState('playing');
-    void this.runAudioLoop(generation, this.pausedAt);
-    this.startVideoLoop(generation, this.pausedAt);
+    void this.runAudioLoop(generation, startAt);
+    this.startVideoLoop(generation);
   }
 
   pause(): void {
+    if (this.state === 'loading' && this.media) {
+      // A play/seek is waiting for its first frame: cancel it and stay at that position.
+      this.stopLoops();
+      this.setState('paused');
+      return;
+    }
     if (this.state !== 'playing') return;
     this.pausedAt = this.currentTime;
     this.stopLoops();
@@ -147,6 +222,16 @@ export class CanvasPlaybackEngine {
     this.state = 'idle';
   }
 
+  private scheduleBackgroundIndex(media: LoadedMedia): void {
+    setTimeout(() => {
+      if (this.media !== media) return;
+      media.indexTracks().catch((error: unknown) => {
+        // Seeking still works without the index; it is just slower the first time.
+        if (this.media === media) console.warn('Background stream indexing failed:', error);
+      });
+    }, BACKGROUND_INDEX_DELAY_MS);
+  }
+
   private ensureAudioContext(): AudioContext {
     if (!this.audioContext) {
       this.audioContext = new AudioContext({ latencyHint: 'playback' });
@@ -162,7 +247,7 @@ export class CanvasPlaybackEngine {
   }
 
   private async drawFirstFrame(generation: number): Promise<void> {
-    const first = await this.media?.canvasSink.getCanvas(0);
+    const first = await this.media?.videoSink.getCanvas(0);
     if (first && generation === this.generation) this.draw(first);
   }
 
@@ -215,10 +300,9 @@ export class CanvasPlaybackEngine {
     node.onended = () => this.scheduledNodes.delete(node);
   }
 
-  private startVideoLoop(generation: number, startAt: number): void {
+  private startVideoLoop(generation: number): void {
     const media = this.media;
     if (!media) return;
-    this.videoIterator = media.canvasSink.canvases(startAt);
     this.nextFrame = null;
     void this.fetchNextFrame(generation);
 
@@ -247,12 +331,13 @@ export class CanvasPlaybackEngine {
 
   /** Pulls frames until one is not already overdue, so slow decoding drops frames, not sync. */
   private async fetchNextFrame(generation: number): Promise<void> {
-    if (this.fetchingFrame || !this.videoIterator) return;
-    this.fetchingFrame = true;
+    const iterator = this.videoIterator;
+    if (!iterator || this.fetchingGeneration === generation) return;
+    this.fetchingGeneration = generation;
     try {
       while (generation === this.generation) {
-        const result = await this.videoIterator.next();
-        if (generation !== this.generation || result.done) return;
+        const result = await iterator.next();
+        if (result.done || generation !== this.generation) return;
         const frame = result.value;
         const frameEnd = frame.timestamp + frame.duration;
         if (decideFrame(frame.timestamp, this.currentTime, frameEnd) !== 'skip') {
@@ -265,7 +350,7 @@ export class CanvasPlaybackEngine {
         this.setState('error', error instanceof Error ? error : new Error(String(error)));
       }
     } finally {
-      this.fetchingFrame = false;
+      if (this.fetchingGeneration === generation) this.fetchingGeneration = null;
     }
   }
 
@@ -297,6 +382,13 @@ interface StreamMetaResponse {
   ok: boolean;
   error?: string;
   durationSeconds?: number | null;
+  video?: { contentLength?: number | null };
+  audio?: { contentLength?: number | null };
+}
+
+/** Exact-range source when the size is known; mediabunny's UrlSource otherwise. */
+function sourceFor(url: string, contentLength: number | null | undefined): Source {
+  return contentLength && contentLength > 0 ? createRangeSource(url, contentLength) : new UrlSource(url);
 }
 
 async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedia> {
@@ -308,8 +400,14 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
   }
 
   const base = `/api/stream/${encodeURIComponent(videoId)}`;
-  const videoInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/video${query}`) });
-  const audioInput = new Input({ formats: ALL_FORMATS, source: new UrlSource(`${base}/audio${query}`) });
+  const videoInput = new Input({
+    formats: ALL_FORMATS,
+    source: sourceFor(`${base}/video${query}`, meta.video?.contentLength),
+  });
+  const audioInput = new Input({
+    formats: ALL_FORMATS,
+    source: sourceFor(`${base}/audio${query}`, meta.audio?.contentLength),
+  });
 
   try {
     const [videoTrack, audioTrack] = await Promise.all([
@@ -329,9 +427,12 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
     return {
       videoInput,
       audioInput,
-      canvasSink: new CanvasSink(videoTrack, { poolSize: 2 }),
+      videoSink: new CanvasSink(videoTrack, { poolSize: 3 }),
       audioSink: new AudioBufferSink(audioTrack),
       durationSeconds: meta.durationSeconds ?? null,
+      indexTracks: async () => {
+        await Promise.all([videoTrack.computeDuration(), audioTrack.computeDuration()]);
+      },
     };
   } catch (error) {
     videoInput.dispose();

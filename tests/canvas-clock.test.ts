@@ -36,3 +36,32 @@ describe('canvas player clock', () => {
     expect(hasEnded(1000, null)).toBe(false);
   });
 });
+
+describe('seek helpers', () => {
+  it('clamps seek targets into the video, short of the very end', async () => {
+    const { clampSeekTime } = await import('@/lib/canvas-player/clock');
+    expect(clampSeekTime(-5, 100)).toBe(0);
+    expect(clampSeekTime(Number.NaN, 100)).toBe(0);
+    expect(clampSeekTime(42, 100)).toBe(42);
+    expect(clampSeekTime(500, 100)).toBe(99.5);
+    expect(clampSeekTime(500, null)).toBe(500);
+  });
+
+  it('formats playback time as m:ss or h:mm:ss', async () => {
+    const { formatPlaybackTime } = await import('@/lib/canvas-player/clock');
+    expect(formatPlaybackTime(0)).toBe('0:00');
+    expect(formatPlaybackTime(65.9)).toBe('1:05');
+    expect(formatPlaybackTime(2283)).toBe('38:03');
+    expect(formatPlaybackTime(3725)).toBe('1:02:05');
+    expect(formatPlaybackTime(-3)).toBe('0:00');
+  });
+});
+
+describe('splitRange', () => {
+  it('keeps small ranges whole and splits large ones at the cap', async () => {
+    const { splitRange } = await import('@/lib/canvas-player/range-source');
+    expect(splitRange(0, 100, 1000)).toEqual([[0, 100]]);
+    expect(splitRange(0, 2500, 1000)).toEqual([[0, 1000], [1000, 2000], [2000, 2500]]);
+    expect(splitRange(5, 5, 1000)).toEqual([]);
+  });
+});

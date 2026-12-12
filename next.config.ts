@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   // youtubei.js resolves its Node platform build at runtime; keep it out of the server bundle.
-  serverExternalPackages: ['youtubei.js'],
+  serverExternalPackages: ['youtubei.js', 'bgutils-js', 'jsdom', '@napi-rs/canvas'],
 };
 
 export default nextConfig;
