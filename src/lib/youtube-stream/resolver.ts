@@ -43,7 +43,7 @@ export class StreamResolveError extends Error {
   }
 }
 
-const DEFAULT_CLIENTS = ['ANDROID_VR', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
+const DEFAULT_CLIENTS = ['VISIONOS', 'ANDROID_VR', 'IOS', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
 const DECIPHER_TIMEOUT_MS = 2_000;
 const CACHE_MAX_ENTRIES = 50;
 /** Refresh URLs well before googlevideo's own expiry (usually ~6 h). */
