@@ -13,6 +13,8 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "bgutils-js": "^4.0.3",
+    "jsdom": "^31.2.0",
     "lucide-react": "^0.503.0",
     "mediabunny": "^1.66.7",
     "mongodb": "^6.16.0",
@@ -25,6 +27,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.0",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.15.0",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.1.0",

@@ -4,6 +4,7 @@ import type { Types } from 'youtubei.js';
 import { isValidVideoId } from '@/lib/youtube';
 import { codecFromMimeType, selectStreamFormats, type StreamFormatLike } from './formats';
 import { isDeepRangeReachable, streamHeadersFor, type HeaderMap } from './upstream';
+import { mintSessionPoToken } from './po-token';
 
 /**
  * Resolves a YouTube video ID into direct googlevideo URLs for one H.264 video track and
@@ -68,16 +69,55 @@ Platform.shim.eval = (data: Types.BuildScriptResult, env: Record<string, Types.V
     { timeout: DECIPHER_TIMEOUT_MS }
   );
 
-let innertubePromise: Promise<Innertube> | null = null;
+/** How long to keep an Innertube without a PO token before trying to mint one again. */
+const NO_TOKEN_RETRY_MS = 10 * 60 * 1000;
 
-function getInnertube(): Promise<Innertube> {
-  if (!innertubePromise) {
-    innertubePromise = Innertube.create({ retrieve_player: true }).catch((error: unknown) => {
-      innertubePromise = null;
-      throw error;
-    });
+interface InnertubeSession {
+  yt: Innertube;
+  hasPoToken: boolean;
+  expiresAt: number;
+}
+
+let sessionPromise: Promise<InnertubeSession> | null = null;
+
+function isPoTokenEnabled(): boolean {
+  return process.env.YT_PO_TOKEN?.trim().toLowerCase() !== 'off';
+}
+
+/**
+ * Creates an Innertube whose stream URLs carry a session-bound PO token (`pot=`), which
+ * googlevideo needs to serve a whole file. Falls back to a token-less session when minting
+ * fails, so short videos and the metadata endpoint keep working.
+ */
+async function createSession(): Promise<InnertubeSession> {
+  if (isPoTokenEnabled()) {
+    try {
+      const bootstrap = await Innertube.create({ retrieve_player: false });
+      const minted = await mintSessionPoToken(bootstrap);
+      const yt = await Innertube.create({
+        retrieve_player: true,
+        po_token: minted.poToken,
+        visitor_data: minted.visitorData,
+      });
+      return { yt, hasPoToken: true, expiresAt: minted.expiresAt };
+    } catch (error) {
+      console.error('PO token minting failed; continuing without one:', error);
+    }
   }
-  return innertubePromise;
+  const yt = await Innertube.create({ retrieve_player: true });
+  return { yt, hasPoToken: false, expiresAt: Date.now() + NO_TOKEN_RETRY_MS };
+}
+
+async function getInnertube(): Promise<Innertube> {
+  const current = sessionPromise ? await sessionPromise.catch(() => null) : null;
+  if (current && current.expiresAt > Date.now()) return current.yt;
+
+  const next = createSession();
+  sessionPromise = next;
+  next.catch(() => {
+    if (sessionPromise === next) sessionPromise = null;
+  });
+  return (await next).yt;
 }
 
 function configuredClients(): Types.InnerTubeClient[] {
