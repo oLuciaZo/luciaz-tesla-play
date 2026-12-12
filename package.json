@@ -13,6 +13,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "bgutils-js": "^4.0.3",
     "jsdom": "^31.2.0",
     "lucide-react": "^0.503.0",

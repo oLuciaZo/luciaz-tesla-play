@@ -46,6 +46,7 @@ export class StreamResolveError extends Error {
 
 const DEFAULT_CLIENTS = ['VISIONOS', 'ANDROID_VR', 'IOS', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
 const DECIPHER_TIMEOUT_MS = 2_000;
+const CUT_OFF_MESSAGE = 'googlevideo refused bytes past the start of the stream';
 const CACHE_MAX_ENTRIES = 50;
 /** Refresh URLs well before googlevideo's own expiry (usually ~6 h). */
 const URL_SAFETY_MARGIN_MS = 30 * 60 * 1000;
@@ -108,8 +109,8 @@ async function createSession(): Promise<InnertubeSession> {
   return { yt, hasPoToken: false, expiresAt: Date.now() + NO_TOKEN_RETRY_MS };
 }
 
-async function getInnertube(): Promise<Innertube> {
-  const current = sessionPromise ? await sessionPromise.catch(() => null) : null;
+async function getInnertube(forceNew = false): Promise<Innertube> {
+  const current = !forceNew && sessionPromise ? await sessionPromise.catch(() => null) : null;
   if (current && current.expiresAt > Date.now()) return current.yt;
 
   const next = createSession();
@@ -217,7 +218,7 @@ async function resolveWithClient(
     isDeepRangeReachable(audio.url, audio.contentLength, requestHeaders),
   ]);
   if (!reachable.every(Boolean)) {
-    throw new StreamResolveError('googlevideo refused bytes past the start of the stream', 502);
+    throw new StreamResolveError(CUT_OFF_MESSAGE, 502);
   }
 
   return {
@@ -244,25 +245,41 @@ export async function resolveStream(videoId: string, maxHeight: number): Promise
   if (cached && cached.expiresAt > Date.now()) return cached;
   cache.delete(key);
 
-  const yt = await getInnertube();
   const failures: string[] = [];
-
-  for (const client of configuredClients()) {
-    try {
-      const stream = await resolveWithClient(yt, videoId, client, maxHeight);
+  // googlevideo starts cutting off a session's streams after a while; a fresh session
+  // (new visitor data and, when available, a new PO token) usually gets whole files again.
+  for (const forceNewSession of [false, true]) {
+    const yt = await getInnertube(forceNewSession);
+    const stream = await tryClients(yt, videoId, maxHeight, failures);
+    if (stream) {
       if (failures.length > 0) {
-        console.warn(`Stream for ${videoId} resolved with ${client} after:`, failures.join(' | '));
+        console.warn(`Stream for ${videoId} resolved with ${stream.client} after:`, failures.join(' | '));
       }
       remember(key, stream);
       return stream;
+    }
+    if (!failures.some((f) => f.endsWith(CUT_OFF_MESSAGE))) break;
+  }
+
+  console.error(`Stream resolve failed for ${videoId}:`, failures.join(' | '));
+  throw new StreamResolveError('Could not get a playable stream for this video', 502);
+}
+
+async function tryClients(
+  yt: Innertube,
+  videoId: string,
+  maxHeight: number,
+  failures: string[]
+): Promise<ResolvedStream | null> {
+  for (const client of configuredClients()) {
+    try {
+      return await resolveWithClient(yt, videoId, client, maxHeight);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${client}: ${message}`);
     }
   }
-
-  console.error(`Stream resolve failed for ${videoId}:`, failures.join(' | '));
-  throw new StreamResolveError('Could not get a playable stream for this video', 502);
+  return null;
 }
 
 /** Drops a cached entry, e.g. after googlevideo answers 403 for an expired URL. */
