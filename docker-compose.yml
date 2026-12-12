@@ -37,18 +37,18 @@ services:
     networks:
       - tesla-net
 
-  # 3. Cloudflare Tunnel (Public HTTPS without Router Port Forwarding)
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: tesla-hub-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
-    depends_on:
-      - app
-    networks:
-      - tesla-net
+  # # 3. Cloudflare Tunnel (Public HTTPS without Router Port Forwarding)
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: tesla-hub-tunnel
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run
+  #   environment:
+  #     - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+  #   depends_on:
+  #     - app
+  #   networks:
+  #     - tesla-net
 
 networks:
   tesla-net:
