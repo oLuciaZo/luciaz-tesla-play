@@ -5,7 +5,7 @@ services:
     container_name: tesla-media-hub
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "8888:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
