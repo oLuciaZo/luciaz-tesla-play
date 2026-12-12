@@ -1,0 +1,10 @@
+node_modules
+.next
+.git
+mongo-data
+.env
+.env*.local
+coverage
+tests
+*.md
+!README.md
