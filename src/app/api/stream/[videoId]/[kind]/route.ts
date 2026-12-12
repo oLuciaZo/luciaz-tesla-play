@@ -1,0 +1,91 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { clampRangeToLength, parseRangeHeader, type ByteRange } from '@/lib/youtube-stream/range';
+import {
+  forgetStream,
+  resolveStream,
+  type ResolvedTrack,
+  type StreamKind,
+} from '@/lib/youtube-stream/resolver';
+import { maxHeightFromUrl, streamErrorResponse } from '@/lib/youtube-stream/request';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+const STREAM_KINDS: ReadonlySet<string> = new Set<StreamKind>(['video', 'audio']);
+const UPSTREAM_TIMEOUT_MS = 20_000;
+const PASSTHROUGH_HEADERS = ['content-type', 'content-length', 'content-range'] as const;
+
+function fetchUpstream(track: ResolvedTrack, range: ByteRange, signal: AbortSignal): Promise<Response> {
+  return fetch(track.url, {
+    headers: { Range: `bytes=${range.start}-${range.end}` },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
+    redirect: 'follow',
+    cache: 'no-store',
+  });
+}
+
+/**
+ * GET /api/stream/:videoId/:kind?h=720   (kind = video | audio)
+ * Same-origin byte-range proxy to googlevideo. Only URLs this server resolved itself are
+ * fetched, so it cannot be used as an open proxy.
+ */
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ videoId: string; kind: string }> }
+): Promise<Response> {
+  try {
+    const { videoId, kind } = await params;
+    if (!STREAM_KINDS.has(kind)) {
+      return NextResponse.json({ ok: false, error: 'Unknown stream kind' }, { status: 404 });
+    }
+
+    const requested = parseRangeHeader(request.headers.get('range'));
+    if (!requested) {
+      return NextResponse.json({ ok: false, error: 'Invalid Range header' }, { status: 416 });
+    }
+
+    const maxHeight = maxHeightFromUrl(request.nextUrl);
+    let stream = await resolveStream(videoId, maxHeight);
+    let track = stream[kind as StreamKind];
+
+    const range = clampRangeToLength(requested, track.contentLength);
+    if (!range) {
+      return new Response(null, {
+        status: 416,
+        headers: { 'Content-Range': `bytes */${track.contentLength}` },
+      });
+    }
+
+    let upstream = await fetchUpstream(track, range, request.signal);
+    if (upstream.status === 403 || upstream.status === 410) {
+      // The signed URL expired or was revoked: resolve again once and retry.
+      await upstream.body?.cancel();
+      forgetStream(videoId, maxHeight);
+      stream = await resolveStream(videoId, maxHeight);
+      track = stream[kind as StreamKind];
+      upstream = await fetchUpstream(track, range, request.signal);
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      await upstream.body?.cancel();
+      console.error(`googlevideo answered ${upstream.status} for ${videoId}/${kind}`);
+      return NextResponse.json({ ok: false, error: 'Upstream stream unavailable' }, { status: 502 });
+    }
+
+    const headers = new Headers({
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=300',
+    });
+    for (const name of PASSTHROUGH_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    if (!headers.has('content-range') && track.contentLength !== null) {
+      headers.set('Content-Range', `bytes ${range.start}-${range.end}/${track.contentLength}`);
+    }
+
+    return new Response(upstream.body, { status: 206, headers });
+  } catch (error) {
+    return streamErrorResponse(error);
+  }
+}

@@ -1,0 +1,209 @@
+import vm from 'node:vm';
+import { Innertube, Platform } from 'youtubei.js';
+import type { Types } from 'youtubei.js';
+import { isValidVideoId } from '@/lib/youtube';
+import { codecFromMimeType, selectStreamFormats, type StreamFormatLike } from './formats';
+
+/**
+ * Resolves a YouTube video ID into direct googlevideo URLs for one H.264 video track and
+ * one AAC audio track. The URLs stay on the server: they are bound to this server's IP,
+ * so the browser only ever reaches them through /api/stream/[videoId]/[kind].
+ */
+
+export type StreamKind = 'video' | 'audio';
+
+export interface ResolvedTrack {
+  url: string;
+  codec: string | null;
+  mimeType: string;
+  contentLength: number | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface ResolvedStream {
+  videoId: string;
+  durationSeconds: number | null;
+  client: string;
+  video: ResolvedTrack;
+  audio: ResolvedTrack;
+  expiresAt: number;
+}
+
+export class StreamResolveError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: number
+  ) {
+    super(message);
+    this.name = 'StreamResolveError';
+  }
+}
+
+const DEFAULT_CLIENTS = ['ANDROID_VR', 'TV', 'WEB_EMBEDDED', 'MWEB'] as const;
+const DECIPHER_TIMEOUT_MS = 2_000;
+const CACHE_MAX_ENTRIES = 50;
+/** Refresh URLs well before googlevideo's own expiry (usually ~6 h). */
+const URL_SAFETY_MARGIN_MS = 30 * 60 * 1000;
+const FALLBACK_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * youtubei.js needs a JavaScript evaluator to run the signature / n-parameter functions it
+ * extracts from YouTube's player script. We run that code in a fresh V8 context with only
+ * URL helpers and a hard timeout, so it cannot reach `process`, `require` or the network.
+ */
+Platform.shim.eval = (data: Types.BuildScriptResult, env: Record<string, Types.VMPrimative>) =>
+  vm.runInNewContext(
+    `${data.output}\nprocess(__n, __sp, __s)`,
+    {
+      __n: env.n ?? '',
+      __sp: env.sp ?? '',
+      __s: env.sig ?? '',
+      URL,
+      URLSearchParams,
+    },
+    { timeout: DECIPHER_TIMEOUT_MS }
+  );
+
+let innertubePromise: Promise<Innertube> | null = null;
+
+function getInnertube(): Promise<Innertube> {
+  if (!innertubePromise) {
+    innertubePromise = Innertube.create({ retrieve_player: true }).catch((error: unknown) => {
+      innertubePromise = null;
+      throw error;
+    });
+  }
+  return innertubePromise;
+}
+
+function configuredClients(): Types.InnerTubeClient[] {
+  const raw = process.env.YT_STREAM_CLIENTS?.trim();
+  if (!raw) return [...DEFAULT_CLIENTS];
+  return raw
+    .split(',')
+    .map((c) => c.trim().toUpperCase())
+    .filter(Boolean) as Types.InnerTubeClient[];
+}
+
+const cache = new Map<string, ResolvedStream>();
+
+function cacheKey(videoId: string, maxHeight: number): string {
+  return `${videoId}:${maxHeight}`;
+}
+
+function remember(key: string, stream: ResolvedStream): void {
+  if (cache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, stream);
+}
+
+/** googlevideo URLs carry their own `expire` (unix seconds) query parameter. */
+export function expiryFromUrl(url: string, now: number = Date.now()): number {
+  try {
+    const expire = Number(new URL(url).searchParams.get('expire'));
+    if (Number.isFinite(expire) && expire > 0) return expire * 1000 - URL_SAFETY_MARGIN_MS;
+  } catch {
+    // Fall through to the default TTL
+  }
+  return now + FALLBACK_TTL_MS;
+}
+
+interface DecipherableFormat extends StreamFormatLike {
+  content_length?: number;
+  decipher: (player?: Innertube['session']['player']) => Promise<string>;
+}
+
+async function toTrack(
+  format: DecipherableFormat,
+  player: Innertube['session']['player']
+): Promise<ResolvedTrack> {
+  const url = await format.decipher(player);
+  return {
+    url,
+    codec: codecFromMimeType(format.mime_type),
+    mimeType: format.mime_type,
+    contentLength: format.content_length ?? null,
+    width: format.width ?? null,
+    height: format.height ?? null,
+  };
+}
+
+async function resolveWithClient(
+  yt: Innertube,
+  videoId: string,
+  client: Types.InnerTubeClient,
+  maxHeight: number
+): Promise<ResolvedStream> {
+  const info = await yt.getBasicInfo(videoId, { client });
+  const status = info.playability_status?.status;
+  if (status && status !== 'OK') {
+    throw new StreamResolveError(
+      info.playability_status?.reason || `Video is not playable (${status})`,
+      403
+    );
+  }
+  if (info.basic_info.is_live) {
+    throw new StreamResolveError('Live streams are not supported by the canvas player', 422);
+  }
+
+  const formats = (info.streaming_data?.adaptive_formats ?? []) as unknown as DecipherableFormat[];
+  const selected = selectStreamFormats(formats, maxHeight);
+  if (!selected) {
+    throw new StreamResolveError('No H.264/AAC formats available for this video', 422);
+  }
+
+  const player = yt.session.player;
+  const [video, audio] = await Promise.all([
+    toTrack(selected.video, player),
+    toTrack(selected.audio, player),
+  ]);
+
+  return {
+    videoId,
+    durationSeconds: info.basic_info.duration ?? null,
+    client,
+    video,
+    audio,
+    expiresAt: Math.min(expiryFromUrl(video.url), expiryFromUrl(audio.url)),
+  };
+}
+
+/**
+ * Resolves (or returns a cached) stream. Tries each configured InnerTube client in turn,
+ * because YouTube regularly changes which clients still hand out plain URLs.
+ */
+export async function resolveStream(videoId: string, maxHeight: number): Promise<ResolvedStream> {
+  if (!isValidVideoId(videoId)) {
+    throw new StreamResolveError('Invalid YouTube video ID', 400);
+  }
+
+  const key = cacheKey(videoId, maxHeight);
+  const cached = cache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  cache.delete(key);
+
+  const yt = await getInnertube();
+  const failures: string[] = [];
+
+  for (const client of configuredClients()) {
+    try {
+      const stream = await resolveWithClient(yt, videoId, client, maxHeight);
+      remember(key, stream);
+      return stream;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${client}: ${message}`);
+    }
+  }
+
+  console.error(`Stream resolve failed for ${videoId}:`, failures.join(' | '));
+  throw new StreamResolveError('Could not get a playable stream for this video', 502);
+}
+
+/** Drops a cached entry, e.g. after googlevideo answers 403 for an expired URL. */
+export function forgetStream(videoId: string, maxHeight: number): void {
+  cache.delete(cacheKey(videoId, maxHeight));
+}
