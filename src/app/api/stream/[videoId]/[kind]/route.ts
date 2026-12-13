@@ -6,6 +6,7 @@ import {
   type ResolvedTrack,
   type StreamKind,
 } from '@/lib/youtube-stream/resolver';
+import { clientTag, playerIdFromUrl } from '@/lib/youtube-stream/client-tag';
 import { maxHeightFromUrl, streamErrorResponse } from '@/lib/youtube-stream/request';
 import { fetchWithHeadersTimeout, isTimeoutError, withTransferLog } from '@/lib/youtube-stream/upstream';
 
@@ -102,7 +103,7 @@ export async function GET(
     }
 
     // One line per range: how long googlevideo took to answer and how fast the client read it.
-    const label = `${videoId}/${kind} h=${maxHeight} bytes=${range.start}-${range.end}`;
+    const label = `${videoId}/${kind} h=${maxHeight} bytes=${range.start}-${range.end} p=${playerIdFromUrl(request.nextUrl)} c=${clientTag(request.headers)}`;
     const upstreamMs = Math.round(performance.now() - requestedAt);
     let isSent = false;
     request.signal.addEventListener(
