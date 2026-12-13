@@ -1,4 +1,4 @@
-import { StreamSource } from 'mediabunny';
+import { StreamSource, type Source } from 'mediabunny';
 
 /**
  * A mediabunny source that fetches byte ranges from the stream proxy.
@@ -65,6 +65,8 @@ function concat(parts: readonly Uint8Array[], totalBytes: number): Uint8Array {
 
 export interface RangeReader {
   read: (start: number, end: number) => Promise<Uint8Array>;
+  /** Stops reading ahead and fails later reads; call when the video is no longer played. */
+  stop: () => void;
 }
 
 export function createRangeReader(url: string, sizeBytes: number, fetchFn: typeof fetch = fetch): RangeReader {
@@ -74,6 +76,7 @@ export function createRangeReader(url: string, sizeBytes: number, fetchFn: typeo
   let recentEnds: number[] = [];
   let readAheadUntil = -1;
   let isPumping = false;
+  let isStopped = false;
 
   const blockStart = (index: number) => index * READ_AHEAD_BLOCK_BYTES;
   const blockEnd = (index: number) => Math.min(sizeBytes, blockStart(index + 1));
@@ -105,6 +108,7 @@ export function createRangeReader(url: string, sizeBytes: number, fetchFn: typeo
     try {
       // readAheadUntil may grow while this runs; the loop follows it.
       for (let index = Math.max(0, readAheadUntil - READ_AHEAD_BLOCKS); index <= readAheadUntil; index++) {
+        if (isStopped) return;
         if (!blocks.has(index)) await getBlock(index);
       }
     } catch {
@@ -149,7 +153,12 @@ export function createRangeReader(url: string, sizeBytes: number, fetchFn: typeo
   };
 
   return {
+    stop: () => {
+      isStopped = true;
+      blocks.clear();
+    },
     read: async (start, end) => {
+      if (isStopped) throw new Error('Stream reader stopped');
       const isPlayback = isSequential(start);
       const bytes = isPlayback || isCached(start, end) ? await readFromBlocks(start, end) : await readExact(start, end);
       recentEnds = [...recentEnds.filter((e) => e !== end), end].slice(-RECENT_END_COUNT);
@@ -159,11 +168,12 @@ export function createRangeReader(url: string, sizeBytes: number, fetchFn: typeo
   };
 }
 
-export function createRangeSource(url: string, sizeBytes: number) {
+export function createRangeSource(url: string, sizeBytes: number): { source: Source; stop: () => void } {
   const reader = createRangeReader(url, sizeBytes);
-  return new StreamSource({
+  const source = new StreamSource({
     getSize: () => sizeBytes,
     read: (start, end) => reader.read(start, end),
     prefetchProfile: 'fileSystem',
   });
+  return { source, stop: reader.stop };
 }

@@ -101,3 +101,21 @@ describe('createRangeReader', () => {
     expectBytes(await reader.read(10, 20), 10);
   });
 });
+
+describe('createRangeReader stop', () => {
+  it('stops reading ahead and refuses new reads once stopped, so an old video stops downloading', async () => {
+    const server = fakeServer();
+    const reader = createRangeReader('u', FILE_SIZE, server.fetchFn);
+    await reader.read(0, 10);
+    await reader.read(10, 20); // starts read-ahead
+    reader.stop();
+    await settle();
+    const requestsAtStop = server.ranges.length;
+
+    await expect(reader.read(20, 30)).rejects.toThrow(/stopped/);
+    await settle();
+
+    expect(requestsAtStop).toBeLessThanOrEqual(3); // block 0 plus at most the block in flight
+    expect(server.ranges.length).toBe(requestsAtStop);
+  });
+});
