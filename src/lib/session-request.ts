@@ -31,7 +31,7 @@ export async function requireValidAccessToken(
   return { session, accessToken };
 }
 
-function isHttpsRequest(request: NextRequest): boolean {
+export function isHttpsRequest(request: NextRequest): boolean {
   const forwarded = request.headers.get('x-forwarded-proto');
   if (forwarded) {
     return forwarded.split(',')[0]?.trim().toLowerCase() === 'https';

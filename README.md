@@ -46,6 +46,7 @@ npm run build
    - `PUBLIC_URL` / `NEXT_PUBLIC_PUBLIC_URL`: Your public Cloudflare Tunnel HTTPS domain (e.g. `https://hub.yourdomain.com`).
    - `CLOUDFLARE_TUNNEL_TOKEN`: Tunnel token from **Cloudflare Zero Trust Dashboard → Networks → Tunnels**.
    - *(Optional — for Sign in with Phone)* `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (OAuth Client type: **TVs and Limited Input devices**), and `AUTH_SESSION_SECRET` (`openssl rand -hex 32`).
+   - *(Optional — to limit who can use the hub)* `ACCESS_PASSCODE`: a shared passcode. Each browser enters it once at `/access` and keeps a cookie for a year; phones that scan a hub's QR code can use that room's remote without it. Changing it signs everyone out.
 2. In Cloudflare Zero Trust, configure the tunnel's **Public Hostname**:
    - **Service Type:** `HTTP`
    - **URL:** `app:3000`
