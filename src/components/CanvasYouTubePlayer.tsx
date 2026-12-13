@@ -7,6 +7,11 @@ import { CanvasPlayerControls } from '@/components/CanvasPlayerControls';
 import type { RoomStatus } from '@/lib/types';
 
 const CANVAS_MAX_HEIGHT = 720;
+/**
+ * Used when the decoder cannot keep up. For 60 fps videos YouTube's H.264 jumps from 720p60
+ * straight to 480p30, so this halves the frame rate as well as the size.
+ */
+const CANVAS_FALLBACK_MAX_HEIGHT = 480;
 const POSITION_POLL_MS = 250;
 
 interface CanvasYouTubePlayerProps {
@@ -46,6 +51,8 @@ export function CanvasYouTubePlayer({
   const [position, setPosition] = useState({ current: 0, duration: null as number | null });
 
   const videoIdRef = useRef(videoId);
+  /** Height the current video is loaded at; drops to the fallback once per video. */
+  const maxHeightRef = useRef(CANVAS_MAX_HEIGHT);
   const statusRef = useRef(status);
   const callbacksRef = useRef({ onEnded, onPlayStateChange, onFallback });
   useEffect(() => {
@@ -68,6 +75,14 @@ export function CanvasYouTubePlayer({
             callbacksRef.current.onFallback(videoIdRef.current, error ?? new Error('Playback failed'));
           }
         },
+        onStruggling: () => {
+          if (maxHeightRef.current <= CANVAS_FALLBACK_MAX_HEIGHT) return;
+          maxHeightRef.current = CANVAS_FALLBACK_MAX_HEIGHT;
+          // Defer so the engine finishes its current frame before it is reloaded.
+          queueMicrotask(() => {
+            void engine.load(videoIdRef.current, CANVAS_FALLBACK_MAX_HEIGHT, true, engine.currentTime);
+          });
+        },
       });
     } catch (error) {
       callbacksRef.current.onFallback(
@@ -85,6 +100,7 @@ export function CanvasYouTubePlayer({
   }, []);
 
   useEffect(() => {
+    maxHeightRef.current = CANVAS_MAX_HEIGHT;
     void engineRef.current?.load(videoId, CANVAS_MAX_HEIGHT, statusRef.current !== 'PAUSED');
   }, [videoId]);
 

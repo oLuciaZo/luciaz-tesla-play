@@ -4,8 +4,16 @@ import {
   contextTimeFor,
   decideFrame,
   hasEnded,
+  hasSkippedTooLong,
   isAudioTooFarAhead,
+  isStruggling,
+  isVideoTooFarBehind,
+  MAX_SKIP_STREAK_SECONDS,
+  recordResync,
+  STRUGGLE_RESYNC_COUNT,
+  STRUGGLE_WINDOW_SECONDS,
   mediaTimeAt,
+  RESYNC_LAG_SECONDS,
 } from '@/lib/canvas-player/clock';
 
 describe('canvas player clock', () => {
@@ -23,6 +31,32 @@ describe('canvas player clock', () => {
     expect(decideFrame(4, 5, 4.04)).toBe('skip');
     expect(decideFrame(4, 5, 5.2)).toBe('draw'); // late but still the newest frame
     expect(decideFrame(4, 5, null)).toBe('draw');
+  });
+
+  it('stops skipping once frames have been dropped for too long, so the picture never freezes', () => {
+    expect(hasSkippedTooLong(10, 10 + MAX_SKIP_STREAK_SECONDS - 0.01)).toBe(false);
+    expect(hasSkippedTooLong(10, 10 + MAX_SKIP_STREAK_SECONDS)).toBe(true);
+  });
+
+  it('asks for a resync when the drawn frame lags the playhead too far', () => {
+    expect(isVideoTooFarBehind(10, 10 + RESYNC_LAG_SECONDS + 0.01)).toBe(true);
+    expect(isVideoTooFarBehind(10, 10 + RESYNC_LAG_SECONDS - 0.01)).toBe(false);
+  });
+
+  it('reports a struggling decoder only after repeated resyncs inside the window', () => {
+    let history: number[] = [];
+    for (let i = 1; i < STRUGGLE_RESYNC_COUNT; i++) history = recordResync(history, i);
+    expect(isStruggling(history)).toBe(false);
+    history = recordResync(history, STRUGGLE_RESYNC_COUNT);
+    expect(isStruggling(history)).toBe(true);
+  });
+
+  it('forgets resyncs older than the window, so a one-off stall does not lower quality', () => {
+    const old = recordResync([], 0);
+    const history = recordResync(old, STRUGGLE_WINDOW_SECONDS + 1);
+    expect(history).toEqual([STRUGGLE_WINDOW_SECONDS + 1]);
+    expect(isStruggling(history)).toBe(false);
+    expect(old).toEqual([0]); // input left untouched
   });
 
   it('throttles audio decoding to the lookahead window', () => {

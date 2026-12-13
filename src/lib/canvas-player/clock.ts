@@ -43,6 +43,37 @@ export function decideFrame(
   return 'draw';
 }
 
+/**
+ * How long, in media seconds, frames may be skipped in a row before one is drawn anyway.
+ * A decoder slower than real time makes every frame late; without this cap the picture
+ * would freeze while the audio plays on.
+ */
+export const MAX_SKIP_STREAK_SECONDS = 0.5;
+/** A drawn frame this far behind the playhead restarts decoding at the playhead, in seconds. */
+export const RESYNC_LAG_SECONDS = 2;
+
+export function hasSkippedTooLong(streakStartPlayhead: number, playhead: number): boolean {
+  return playhead - streakStartPlayhead >= MAX_SKIP_STREAK_SECONDS;
+}
+
+export function isVideoTooFarBehind(frameTimestamp: number, playhead: number): boolean {
+  return playhead - frameTimestamp > RESYNC_LAG_SECONDS;
+}
+
+/** This many resyncs inside the window mean the decoder cannot keep up at this quality. */
+export const STRUGGLE_RESYNC_COUNT = 2;
+/** How far back resyncs count towards {@link STRUGGLE_RESYNC_COUNT}, in seconds. */
+export const STRUGGLE_WINDOW_SECONDS = 30;
+
+/** Returns a new history holding the resyncs still inside the window, plus one at `at` seconds. */
+export function recordResync(history: readonly number[], at: number): number[] {
+  return [...history.filter((time) => at - time <= STRUGGLE_WINDOW_SECONDS), at];
+}
+
+export function isStruggling(history: readonly number[]): boolean {
+  return history.length >= STRUGGLE_RESYNC_COUNT;
+}
+
 export function isAudioTooFarAhead(bufferTimestamp: number, playhead: number): boolean {
   return bufferTimestamp - playhead > AUDIO_LOOKAHEAD_SECONDS;
 }
