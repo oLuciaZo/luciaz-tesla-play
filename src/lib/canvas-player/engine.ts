@@ -59,12 +59,9 @@ interface LoadedMedia {
   videoPackets: EncodedPacketSink;
   audioSink: AudioBufferSink;
   durationSeconds: number | null;
-  /** Reads every fragment header so later seeks need no index walk. */
-  indexTracks: () => Promise<void>;
+  /** Stops the byte readers, so a video that is no longer played stops downloading. */
+  stopReads: () => void;
 }
-
-/** Delay before indexing in the background, so it does not compete with startup. */
-const BACKGROUND_INDEX_DELAY_MS = 3_000;
 
 export function isCanvasPlaybackSupported(): boolean {
   return (
@@ -162,12 +159,12 @@ export class CanvasPlaybackEngine {
     try {
       const media = await openMedia(videoId, maxHeight);
       if (generation !== this.generation) {
+        media.stopReads();
         media.videoInput.dispose();
         media.audioInput.dispose();
         return;
       }
       this.media = media;
-      this.scheduleBackgroundIndex(media);
       await this.drawFirstFrame(generation, startAt);
       if (autoplay) await this.play();
       else this.setState('paused');
@@ -240,16 +237,6 @@ export class CanvasPlaybackEngine {
     void this.audioContext?.close().catch(() => undefined);
     this.audioContext = null;
     this.state = 'idle';
-  }
-
-  private scheduleBackgroundIndex(media: LoadedMedia): void {
-    setTimeout(() => {
-      if (this.media !== media) return;
-      media.indexTracks().catch((error: unknown) => {
-        // Seeking still works without the index; it is just slower the first time.
-        if (this.media === media) console.warn('Background stream indexing failed:', error);
-      });
-    }, BACKGROUND_INDEX_DELAY_MS);
   }
 
   private ensureAudioContext(): AudioContext {
@@ -440,6 +427,7 @@ export class CanvasPlaybackEngine {
   }
 
   private disposeMedia(): void {
+    this.media?.stopReads();
     this.media?.videoInput.dispose();
     this.media?.audioInput.dispose();
     this.media = null;
@@ -455,8 +443,9 @@ interface StreamMetaResponse {
 }
 
 /** Exact-range source when the size is known; mediabunny's UrlSource otherwise. */
-function sourceFor(url: string, contentLength: number | null | undefined): Source {
-  return contentLength && contentLength > 0 ? createRangeSource(url, contentLength) : new UrlSource(url);
+function sourceFor(url: string, contentLength: number | null | undefined): { source: Source; stop: () => void } {
+  if (contentLength && contentLength > 0) return createRangeSource(url, contentLength);
+  return { source: new UrlSource(url), stop: () => undefined };
 }
 
 async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedia> {
@@ -468,14 +457,14 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
   }
 
   const base = `/api/stream/${encodeURIComponent(videoId)}`;
-  const videoInput = new Input({
-    formats: ALL_FORMATS,
-    source: sourceFor(`${base}/video${query}`, meta.video?.contentLength),
-  });
-  const audioInput = new Input({
-    formats: ALL_FORMATS,
-    source: sourceFor(`${base}/audio${query}`, meta.audio?.contentLength),
-  });
+  const videoSource = sourceFor(`${base}/video${query}`, meta.video?.contentLength);
+  const audioSource = sourceFor(`${base}/audio${query}`, meta.audio?.contentLength);
+  const stopReads = () => {
+    videoSource.stop();
+    audioSource.stop();
+  };
+  const videoInput = new Input({ formats: ALL_FORMATS, source: videoSource.source });
+  const audioInput = new Input({ formats: ALL_FORMATS, source: audioSource.source });
 
   try {
     const [videoTrack, audioTrack] = await Promise.all([
@@ -499,11 +488,10 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
       videoPackets: new EncodedPacketSink(videoTrack),
       audioSink: new AudioBufferSink(audioTrack),
       durationSeconds: meta.durationSeconds ?? null,
-      indexTracks: async () => {
-        await Promise.all([videoTrack.computeDuration(), audioTrack.computeDuration()]);
-      },
+      stopReads,
     };
   } catch (error) {
+    stopReads();
     videoInput.dispose();
     audioInput.dispose();
     throw error;
