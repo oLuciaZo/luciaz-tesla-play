@@ -4,6 +4,7 @@ import {
   isDeepRangeReachable,
   probeOffset,
   streamHeadersFor,
+  withTransferLog,
 } from '@/lib/youtube-stream/upstream';
 
 describe('googlevideo upstream helpers', () => {
@@ -78,5 +79,24 @@ describe('fetchWithHeadersTimeout', () => {
     );
     caller.abort();
     await expect(pending).rejects.toBeDefined();
+  });
+});
+
+describe('withTransferLog', () => {
+  const streamOf = (...chunks: string[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+
+  it('passes the bytes through unchanged and reports how many were sent', async () => {
+    const onDone = vi.fn();
+    const body = withTransferLog(streamOf('abc', 'de'), onDone);
+
+    expect(await new Response(body).text()).toBe('abcde');
+    expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ bytes: 5 }));
+    expect(onDone.mock.calls[0]?.[0].ms).toBeGreaterThanOrEqual(0);
   });
 });
