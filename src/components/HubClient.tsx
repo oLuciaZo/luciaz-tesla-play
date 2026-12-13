@@ -42,6 +42,8 @@ interface HubClientProps {
 export function HubClient({ initialRoomCode }: HubClientProps) {
   const { locale, t, setLocale } = useLocale();
   const [room, setRoom] = useState<RoomState | null>(null);
+  /** Key for this room's remote link, when the server has a passcode set. */
+  const [remoteKey, setRemoteKey] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [remoteUrl, setRemoteUrl] = useState<string>('');
   const [sseConnected, setSseConnected] = useState(false);
@@ -96,8 +98,9 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
     if (!res.ok) {
       throw new Error('Failed to initialize room');
     }
-    const data = (await res.json()) as { room: RoomState };
+    const data = (await res.json()) as { room: RoomState; remoteKey?: string };
     setRoom(data.room);
+    setRemoteKey(data.remoteKey ?? null);
     try {
       window.localStorage.setItem(ROOM_STORAGE_KEY, data.room.roomCode);
     } catch {
@@ -133,7 +136,8 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
   // Generate QR code whenever roomCode changes
   useEffect(() => {
     if (!room?.roomCode || typeof window === 'undefined') return;
-    const nextRemoteUrl = `${window.location.origin}/remote?room=${room.roomCode}`;
+    const keyParam = remoteKey ? `&k=${encodeURIComponent(remoteKey)}` : '';
+    const nextRemoteUrl = `${window.location.origin}/remote?room=${room.roomCode}${keyParam}`;
     setRemoteUrl(nextRemoteUrl);
 
     QRCode.toDataURL(nextRemoteUrl, {
@@ -146,7 +150,7 @@ export function HubClient({ initialRoomCode }: HubClientProps) {
     })
       .then((dataUrl) => setQrDataUrl(dataUrl))
       .catch(() => setQrDataUrl(''));
-  }, [room?.roomCode]);
+  }, [room?.roomCode, remoteKey]);
 
   // Subscribe to SSE room updates
   useEffect(() => {

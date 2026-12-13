@@ -15,6 +15,7 @@ services:
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - AUTH_SESSION_SECRET=${AUTH_SESSION_SECRET:-}
+      - ACCESS_PASSCODE=${ACCESS_PASSCODE:-}
     depends_on:
       mongo:
         condition: service_healthy
