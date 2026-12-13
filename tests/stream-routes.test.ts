@@ -103,6 +103,30 @@ describe('stream routes', () => {
     expect(res.headers.get('content-range')).toBe('bytes 0-9/1000');
   });
 
+  it('retries once when googlevideo does not send headers in time', async () => {
+    resolveStream.mockResolvedValue(stream());
+    fetchMock
+      .mockRejectedValueOnce(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      .mockResolvedValueOnce(new Response('ok', { status: 206 }));
+
+    const res = await getProxy(req('video', 'bytes=0-9'), ctx('video'));
+
+    expect(res.status).toBe(206);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await res.text()).toBe('ok');
+  });
+
+  it('answers 504 when googlevideo stays silent after the retry', async () => {
+    resolveStream.mockResolvedValue(stream());
+    fetchMock.mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const res = await getProxy(req('video', 'bytes=0-9'), ctx('video'));
+
+    expect(res.status).toBe(504);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('answers 502 when upstream keeps failing', async () => {
     resolveStream.mockResolvedValue(stream());
     fetchMock.mockResolvedValue(new Response('nope', { status: 500 }));

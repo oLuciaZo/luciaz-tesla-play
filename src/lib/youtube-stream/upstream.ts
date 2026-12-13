@@ -47,3 +47,31 @@ export async function isDeepRangeReachable(
   await res.body?.cancel();
   return res.status === 206 || res.status === 200;
 }
+
+/**
+ * Fetches with a deadline on the response headers only. Once headers arrive the body may
+ * take as long as the client needs to read it: a slow client (the car on mobile data) must
+ * not have its download cut off midway. The caller's `init.signal` still aborts it at any time.
+ */
+export async function fetchWithHeadersTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetchFn: typeof fetch = fetch
+): Promise<Response> {
+  const headersDeadline = new AbortController();
+  const timer = setTimeout(
+    () => headersDeadline.abort(new DOMException('Upstream sent no headers in time', 'TimeoutError')),
+    timeoutMs
+  );
+  const signal = init.signal ? AbortSignal.any([init.signal, headersDeadline.signal]) : headersDeadline.signal;
+  try {
+    return await fetchFn(url, { ...init, signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
+}
