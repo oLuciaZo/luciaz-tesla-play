@@ -75,6 +75,8 @@ export function isCanvasPlaybackSupported(): boolean {
 
 export class CanvasPlaybackEngine {
   private readonly ctx2d: CanvasRenderingContext2D;
+  /** Random id sent with stream requests, so the server log can tell players apart. */
+  private readonly playerId = Math.random().toString(36).slice(2, 8);
   private audioContext: AudioContext | null = null;
   private gainNode: GainNode | null = null;
   private media: LoadedMedia | null = null;
@@ -157,7 +159,7 @@ export class CanvasPlaybackEngine {
     this.setState('loading');
 
     try {
-      const media = await openMedia(videoId, maxHeight);
+      const media = await openMedia(videoId, maxHeight, this.playerId);
       if (generation !== this.generation) {
         media.stopReads();
         media.videoInput.dispose();
@@ -448,8 +450,8 @@ function sourceFor(url: string, contentLength: number | null | undefined): { sou
   return { source: new UrlSource(url), stop: () => undefined };
 }
 
-async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedia> {
-  const query = `?h=${maxHeight}`;
+async function openMedia(videoId: string, maxHeight: number, playerId: string): Promise<LoadedMedia> {
+  const query = `?h=${maxHeight}&p=${playerId}`;
   const metaRes = await fetch(`/api/stream/${encodeURIComponent(videoId)}${query}`, { cache: 'no-store' });
   const meta = (await metaRes.json().catch(() => ({ ok: false }))) as StreamMetaResponse;
   if (!metaRes.ok || !meta.ok) {
