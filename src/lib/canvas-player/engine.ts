@@ -2,6 +2,7 @@ import {
   ALL_FORMATS,
   AudioBufferSink,
   CanvasSink,
+  EncodedPacketSink,
   Input,
   UrlSource,
   type Source,
@@ -13,8 +14,12 @@ import {
   contextTimeFor,
   decideFrame,
   hasEnded,
+  hasSkippedTooLong,
   isAudioTooFarAhead,
+  isStruggling,
+  isVideoTooFarBehind,
   mediaTimeAt,
+  recordResync,
   type ClockAnchor,
 } from './clock';
 import { createRangeSource } from './range-source';
@@ -32,6 +37,11 @@ export type EngineState = 'idle' | 'loading' | 'playing' | 'paused' | 'needs-ges
 
 export interface EngineCallbacks {
   onState: (state: EngineState, error?: Error) => void;
+  /**
+   * Called once per load when the decoder keeps falling behind the audio, so the caller can
+   * reload a lighter stream.
+   */
+  onStruggling?: () => void;
 }
 
 const AUDIO_POLL_MS = 100;
@@ -45,6 +55,8 @@ interface LoadedMedia {
    * and stall the hardware decoder.
    */
   videoSink: CanvasSink;
+  /** Finds keyframes, so a decoder that fell behind can jump ahead to one. */
+  videoPackets: EncodedPacketSink;
   audioSink: AudioBufferSink;
   durationSeconds: number | null;
   /** Reads every fragment header so later seeks need no index walk. */
@@ -79,6 +91,11 @@ export class CanvasPlaybackEngine {
   private scheduledNodes = new Set<AudioBufferSourceNode>();
   private videoIterator: AsyncGenerator<WrappedCanvas, void, unknown> | null = null;
   private nextFrame: WrappedCanvas | null = null;
+  /** Wall-clock times (seconds) of recent resyncs, for spotting a decoder that cannot keep up. */
+  private resyncHistory: number[] = [];
+  private hasReportedStruggle = false;
+  /** Generation whose keyframe resync is in flight; no frames are fetched meanwhile. */
+  private resyncingGeneration: number | null = null;
   /** Generation whose frame fetch is in flight; a stale fetch must not block a new loop. */
   private fetchingGeneration: number | null = null;
 
@@ -132,11 +149,14 @@ export class CanvasPlaybackEngine {
     }
   }
 
-  async load(videoId: string, maxHeight: number, autoplay: boolean): Promise<void> {
+  /** Loads a video and shows the frame at `startAt` seconds, then plays it if `autoplay`. */
+  async load(videoId: string, maxHeight: number, autoplay: boolean, startAt = 0): Promise<void> {
     this.stopLoops();
     this.disposeMedia();
     const generation = this.generation;
-    this.pausedAt = 0;
+    this.pausedAt = startAt;
+    this.resyncHistory = [];
+    this.hasReportedStruggle = false;
     this.setState('loading');
 
     try {
@@ -148,7 +168,7 @@ export class CanvasPlaybackEngine {
       }
       this.media = media;
       this.scheduleBackgroundIndex(media);
-      await this.drawFirstFrame(generation);
+      await this.drawFirstFrame(generation, startAt);
       if (autoplay) await this.play();
       else this.setState('paused');
     } catch (error) {
@@ -246,8 +266,8 @@ export class CanvasPlaybackEngine {
     this.callbacks.onState(state, error);
   }
 
-  private async drawFirstFrame(generation: number): Promise<void> {
-    const first = await this.media?.videoSink.getCanvas(0);
+  private async drawFirstFrame(generation: number, startAt: number): Promise<void> {
+    const first = await this.media?.videoSink.getCanvas(startAt);
     if (first && generation === this.generation) this.draw(first);
   }
 
@@ -323,24 +343,72 @@ export class CanvasPlaybackEngine {
   private renderDueFrame(generation: number): void {
     const frame = this.nextFrame;
     if (!frame) return;
-    if (decideFrame(frame.timestamp, this.currentTime) === 'wait') return;
+    const playhead = this.currentTime;
+    if (decideFrame(frame.timestamp, playhead) === 'wait') return;
     this.draw(frame);
     this.nextFrame = null;
+    if (isVideoTooFarBehind(frame.timestamp, playhead)) {
+      this.noteResync();
+      void this.resyncToNextKeyframe(generation, playhead);
+      return;
+    }
     void this.fetchNextFrame(generation);
   }
 
-  /** Pulls frames until one is not already overdue, so slow decoding drops frames, not sync. */
+  private noteResync(): void {
+    this.resyncHistory = recordResync(this.resyncHistory, performance.now() / 1000);
+    if (this.hasReportedStruggle || !isStruggling(this.resyncHistory)) return;
+    this.hasReportedStruggle = true;
+    this.callbacks.onStruggling?.();
+  }
+
+  /**
+   * The decoder has fallen behind the audio clock. Restarting at the playhead would decode
+   * again from the keyframe before it and still be late, so decoding restarts at the first
+   * keyframe after the playhead; its frames then wait for the clock to reach them. Runs only
+   * between fetches, so no fetch holds the old iterator.
+   */
+  private async resyncToNextKeyframe(generation: number, playhead: number): Promise<void> {
+    const media = this.media;
+    if (!media || this.resyncingGeneration === generation) return;
+    this.resyncingGeneration = generation;
+    void this.videoIterator?.return();
+    this.videoIterator = null;
+    try {
+      const current = await media.videoPackets.getPacket(playhead, { metadataOnly: true });
+      const next = current ? await media.videoPackets.getNextKeyPacket(current, { metadataOnly: true }) : null;
+      if (generation !== this.generation) return;
+      // Past the last keyframe there is nothing to jump to: keep decoding from the playhead.
+      this.videoIterator = media.videoSink.canvases(next?.timestamp ?? this.currentTime);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.setState('error', error instanceof Error ? error : new Error(String(error)));
+      }
+      return;
+    } finally {
+      if (this.resyncingGeneration === generation) this.resyncingGeneration = null;
+    }
+    void this.fetchNextFrame(generation);
+  }
+
+  /**
+   * Pulls frames until one is not already overdue, so slow decoding drops frames, not sync.
+   * Skipping stops after a short streak so a decoder slower than real time still shows a
+   * moving picture instead of freezing.
+   */
   private async fetchNextFrame(generation: number): Promise<void> {
     const iterator = this.videoIterator;
     if (!iterator || this.fetchingGeneration === generation) return;
     this.fetchingGeneration = generation;
+    const streakStart = this.currentTime;
     try {
       while (generation === this.generation) {
         const result = await iterator.next();
         if (result.done || generation !== this.generation) return;
         const frame = result.value;
         const frameEnd = frame.timestamp + frame.duration;
-        if (decideFrame(frame.timestamp, this.currentTime, frameEnd) !== 'skip') {
+        const playhead = this.currentTime;
+        if (decideFrame(frame.timestamp, playhead, frameEnd) !== 'skip' || hasSkippedTooLong(streakStart, playhead)) {
           this.nextFrame = frame;
           return;
         }
@@ -428,6 +496,7 @@ async function openMedia(videoId: string, maxHeight: number): Promise<LoadedMedi
       videoInput,
       audioInput,
       videoSink: new CanvasSink(videoTrack, { poolSize: 3 }),
+      videoPackets: new EncodedPacketSink(videoTrack),
       audioSink: new AudioBufferSink(audioTrack),
       durationSeconds: meta.durationSeconds ?? null,
       indexTracks: async () => {
