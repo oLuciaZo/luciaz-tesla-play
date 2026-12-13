@@ -7,7 +7,7 @@ import {
   type StreamKind,
 } from '@/lib/youtube-stream/resolver';
 import { maxHeightFromUrl, streamErrorResponse } from '@/lib/youtube-stream/request';
-import { fetchWithHeadersTimeout, isTimeoutError } from '@/lib/youtube-stream/upstream';
+import { fetchWithHeadersTimeout, isTimeoutError, withTransferLog } from '@/lib/youtube-stream/upstream';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -72,6 +72,7 @@ export async function GET(
       });
     }
 
+    const requestedAt = performance.now();
     let upstream = await fetchUpstream(track, range, request.signal);
     if (upstream.status === 403 || upstream.status === 410) {
       // The signed URL expired or was revoked: resolve again once and retry.
@@ -100,7 +101,22 @@ export async function GET(
       headers.set('Content-Range', `bytes ${range.start}-${range.end}/${track.contentLength}`);
     }
 
-    return new Response(upstream.body, { status: 206, headers });
+    // One line per range: how long googlevideo took to answer and how fast the client read it.
+    const label = `${videoId}/${kind} h=${maxHeight} bytes=${range.start}-${range.end}`;
+    const upstreamMs = Math.round(performance.now() - requestedAt);
+    let isSent = false;
+    request.signal.addEventListener(
+      'abort',
+      () => {
+        if (!isSent) console.info(`stream ${label} upstream=${upstreamMs}ms ABORTED by client`);
+      },
+      { once: true }
+    );
+    const body = withTransferLog(upstream.body, ({ bytes, ms }) => {
+      isSent = true;
+      console.info(`stream ${label} upstream=${upstreamMs}ms sent=${bytes}B in ${ms}ms`);
+    });
+    return new Response(body, { status: 206, headers });
   } catch (error) {
     if (isTimeoutError(error)) {
       console.error('Upstream timed out:', error);

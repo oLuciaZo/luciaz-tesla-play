@@ -75,3 +75,28 @@ export async function fetchWithHeadersTimeout(
 export function isTimeoutError(error: unknown): boolean {
   return error instanceof Error && error.name === 'TimeoutError';
 }
+
+export interface TransferStats {
+  bytes: number;
+  ms: number;
+}
+
+/** Passes `body` through unchanged and reports the bytes sent and time taken once it ends. */
+export function withTransferLog(
+  body: ReadableStream<Uint8Array>,
+  onDone: (stats: TransferStats) => void
+): ReadableStream<Uint8Array> {
+  const startedAt = performance.now();
+  let bytes = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        onDone({ bytes, ms: Math.round(performance.now() - startedAt) });
+      },
+    })
+  );
+}
