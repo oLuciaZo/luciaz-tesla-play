@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import { isDeepRangeReachable, probeOffset, streamHeadersFor } from '@/lib/youtube-stream/upstream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  fetchWithHeadersTimeout,
+  isDeepRangeReachable,
+  probeOffset,
+  streamHeadersFor,
+} from '@/lib/youtube-stream/upstream';
 
 describe('googlevideo upstream helpers', () => {
   it('adds the client user agent to the stream headers when known', () => {
@@ -28,5 +33,50 @@ describe('googlevideo upstream helpers', () => {
     expect(await isDeepRangeReachable('u', 1000, {}, fetchFn)).toBe(true);
     expect(await isDeepRangeReachable('u', null, {}, fetchFn)).toBe(true);
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('fetchWithHeadersTimeout', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A fetch that never answers until its signal aborts, like a hung googlevideo request. */
+  const hangingFetch = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })
+  );
+
+  it('aborts with a TimeoutError when the headers do not arrive in time', async () => {
+    vi.useFakeTimers();
+    const pending = fetchWithHeadersTimeout('u', {}, 1000, hangingFetch as unknown as typeof fetch);
+    const assertion = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await assertion;
+  });
+
+  it('lets the body stream past the timeout once the headers have arrived', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Response('body', { status: 206 });
+    });
+    const res = await fetchWithHeadersTimeout('u', {}, 1000, fetchFn as unknown as typeof fetch);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(signal?.aborted).toBe(false);
+    expect(await res.text()).toBe('body');
+  });
+
+  it('still aborts when the caller signal aborts, e.g. the client went away', async () => {
+    const caller = new AbortController();
+    const pending = fetchWithHeadersTimeout(
+      'u',
+      { signal: caller.signal },
+      60_000,
+      hangingFetch as unknown as typeof fetch
+    );
+    caller.abort();
+    await expect(pending).rejects.toBeDefined();
   });
 });

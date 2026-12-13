@@ -7,21 +7,37 @@ import {
   type StreamKind,
 } from '@/lib/youtube-stream/resolver';
 import { maxHeightFromUrl, streamErrorResponse } from '@/lib/youtube-stream/request';
+import { fetchWithHeadersTimeout, isTimeoutError } from '@/lib/youtube-stream/upstream';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const STREAM_KINDS: ReadonlySet<string> = new Set<StreamKind>(['video', 'audio']);
-const UPSTREAM_TIMEOUT_MS = 20_000;
+/** googlevideo normally answers in well under a second; a silent request is retried. */
+const UPSTREAM_HEADERS_TIMEOUT_MS = 8_000;
 const PASSTHROUGH_HEADERS = ['content-type', 'content-length', 'content-range'] as const;
 
-function fetchUpstream(track: ResolvedTrack, range: ByteRange, signal: AbortSignal): Promise<Response> {
-  return fetch(track.url, {
-    headers: { ...track.requestHeaders, range: `bytes=${range.start}-${range.end}` },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
-    redirect: 'follow',
-    cache: 'no-store',
-  });
+function fetchUpstreamOnce(track: ResolvedTrack, range: ByteRange, signal: AbortSignal): Promise<Response> {
+  return fetchWithHeadersTimeout(
+    track.url,
+    {
+      headers: { ...track.requestHeaders, range: `bytes=${range.start}-${range.end}` },
+      signal,
+      redirect: 'follow',
+      cache: 'no-store',
+    },
+    UPSTREAM_HEADERS_TIMEOUT_MS
+  );
+}
+
+/** Retries once when googlevideo sends no headers in time; a second try usually answers at once. */
+async function fetchUpstream(track: ResolvedTrack, range: ByteRange, signal: AbortSignal): Promise<Response> {
+  try {
+    return await fetchUpstreamOnce(track, range, signal);
+  } catch (error) {
+    if (!isTimeoutError(error) || signal.aborted) throw error;
+    return fetchUpstreamOnce(track, range, signal);
+  }
 }
 
 /**
@@ -86,6 +102,10 @@ export async function GET(
 
     return new Response(upstream.body, { status: 206, headers });
   } catch (error) {
+    if (isTimeoutError(error)) {
+      console.error('Upstream timed out:', error);
+      return NextResponse.json({ ok: false, error: 'Upstream stream timed out' }, { status: 504 });
+    }
     return streamErrorResponse(error);
   }
 }
